@@ -11,4 +11,4 @@
 - Add regression coverage for missing collision samples, temporary physics changes, dual-player tape trimming, and stale report export.
 - Store the complete, buildable source in the repository instead of relying exclusively on an archive.
 
-This maintenance release preserves the existing mod ID, saved settings, corridor geometry, and timing-test workflow. The previous version's source archive is retained in the repository for rollback.
+This maintenance release preserves the existing mod ID, saved settings, corridor geometry, and timing-test workflow. Earlier versions remain available in Git history.
