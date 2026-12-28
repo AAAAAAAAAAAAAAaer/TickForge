@@ -7,6 +7,13 @@ int Session::expectedSteps()const {
 }
 
 void Session::queueSpecial(Stage kind,int at) {
+    resume.clear();
+    if(kind==Stage::diagnose){
+        if(++passes>12){failRun("Repair limit reached. Inspect Deaths and movement triggers.");return;}
+        incidents.clear();unknownDeath=-1;lastSolid.clear();liveSolids={};contactData=0;
+        if(refreshing)refreshed=std::make_unique<Tape>();
+    }
+    assisted=false;
     stage=kind;firstUnsafe=at;contacts.clear();checksMade=0;
     reportReady=hasBaseline=false;
     if(trials.empty() || trials.back().which>=0)trials.push_back({});
@@ -15,7 +22,7 @@ void Session::queueSpecial(Stage kind,int at) {
 }
 
 void Session::startTiming() {
-    stage=Stage::timing;resetReduction();
+    assisted=false;stage=Stage::timing;resetReduction();
     if(routeOnly){
         trials.clear();checks.clear();windows.clear();liveCount=0;
         queueSpecial(Stage::finalRun,0);return;
@@ -28,7 +35,7 @@ void Session::startTiming() {
 }
 
 void Session::startBuff() {
-    readOnly=false;trimmed=-1;cleanupCount=0;offGrid=0;
+    passes=0;assisted=false;readOnly=false;trimmed=-1;cleanupCount=0;offGrid=0;
     if(moved || deleted)queueSpecial(Stage::local,firstUnsafe);
     else startTiming();
 }
@@ -44,19 +51,24 @@ void Session::completedTiming(int removed,int unknown) {
     finishVerified();
 }
 
-bool Session::recheck() {
+bool Session::recheck(bool repair) {
     if(mode!=Mode::idle || level->m_playbackMode!=PlaybackMode::Not ||
-       tape.steps.empty() || !hasEdits() || stamp()!=builtStamp){
-        status="Level changed. Record a new route before checking.";
-        reportReady=hasBaseline=false;
-        return false;
+       !level->m_objects || tape.steps.empty() || (repair && (group<1 || group>9999))){
+        status="Record or import a route before checking.";return false;
     }
-    readOnly=true;
-    lastUnsafe=-1;
-    offGrid=0;
-    resume.clear();
-    startTiming();
-    return mode==Mode::test;
+    uint64_t stampNow=stamp();
+    bool changed=stampNow!=(hasEdits()?builtStamp:recordStamp);
+    if(batch && (!currentPaste() || changed)){
+        // An undo, manual edit or deletion invalidates the paste pointers.
+        batch=nullptr;sizes.clear();placed=extra=0;trimmed=-1;hazardLayer=0;
+    }
+    resetReduction();resume.clear();resetRepairs();original.reset();
+    readOnly=!repair;repairOnly=repair;refreshing=true;
+    builtStamp=stampNow;
+    checks.clear();windows.clear();trials.clear();liveCount=0;
+    failure.clear();damaged=invalid=false;
+    queueSpecial(Stage::diagnose,0);
+    return true;
 }
 
 void Session::failRun(std::string message) {
@@ -77,9 +89,9 @@ void Session::afterReplay() {
         endTrial();return;
     }
     if(!failure.empty()){failRun(failure);return;}
-    if(failTick>=0 || (!diagnostic() && !contacts.empty())){
-        if(readOnly){
-            failRun(fmt::format("Original hit at F{}. No verified result.",std::max(failTick,0)));return;
+    if(failTick>=0){
+        if(readOnly && passes>1){
+            failRun(fmt::format("Native death at F{}. No edits made.",failTick));return;
         }
         if(stage==Stage::diagnose){
             failRun(fmt::format("Unresolved solid or non-hazard death at F{}. No verified result.",failTick));return;
@@ -93,18 +105,43 @@ void Session::afterReplay() {
     if(tick<0 || tick>=int(tape.steps.size()) || tick+1<expectedSteps() ||
        (full && cursor!=int(actions.size())) ||
        (!full && cursor<int(actions.size()) && actions[cursor].tick<=tick) ||
-       seen!=tape.steps[std::min(tick,int(tape.steps.size())-1)].mask || !checksMade ||
+       ((!refreshing || stage!=Stage::diagnose) && seen!=tape.steps[std::min(tick,int(tape.steps.size())-1)].mask) || !checksMade ||
        (stage!=Stage::timing && stamp()!=builtStamp)){
         failRun("Incomplete playback or changed level. No verified result.");return;
     }
     if(stage==Stage::timing){endTrial();return;}
     if(stage==Stage::diagnose){
-        if(contacts.empty()){
-            failRun(fmt::format("No editable hazard reproduced the death at F{}. Check solid collisions and physics.",lastUnsafe));return;
+        if(refreshing){
+            if(!refreshed || refreshed->steps.size()!=tape.steps.size() ||
+               std::any_of(refreshed->steps.begin(),refreshed->steps.end(),[](auto const& step){return !(step.mask&1);})){
+                failRun("Incomplete current-level path. No changes.");return;
+            }
+            refreshed->frames=std::move(tape.frames);refreshed->frameEnds=std::move(tape.frameEnds);
+            refreshed->inputs=std::move(tape.inputs);
+            tape=std::move(*refreshed);refreshed.reset();refreshing=false;
+            recordStamp=builtStamp;
+            if(readOnly){
+                if(!incidents.rows.empty() || !contacts.empty() || unknownDeath>=0){
+                    failRun(fmt::format("Check found {} contacts. See Deaths. No edits.",incidents.rows.size()));return;
+                }
+                startTiming();return;
+            }
+            if(!onlyGenerated()){failRun(status);return;}
+            rebuildSolids();original=std::make_unique<Guard>();
+            if(!original->protect(tape)){failRun("Missing current route hitboxes.");return;}
+            findBuried(*original);original->solids=&solidIndex;
+            repairOnly=true;scanned=true;
+            if(contacts.empty()){startTiming();return;}
+        }
+        if(!onlyGenerated()){failRun(status);return;}
+        if(readOnly || contacts.empty()){
+            failRun(fmt::format("Native death at F{}. No safe repair. See Deaths.",lastUnsafe));return;
         }
         liveSolids.sealDense();
+        auto previous=builtStamp;
         if(!original || !correctContacts(*original)){failRun(status);return;}
-        queueSpecial(Stage::local,std::min(firstUnsafe,lastUnsafe));return;
+        if(builtStamp==previous){failRun("Correction made no progress. Inspect Deaths.");return;}
+        queueSpecial(Stage::local,firstUnsafe);return;
     }
     if(stage==Stage::local){startTiming();return;}
     finishVerified();
@@ -112,7 +149,7 @@ void Session::afterReplay() {
 
 void Session::finishVerified() {
     if(tick+1!=int(tape.steps.size()) || checksMade<int(tape.steps.size()) ||
-       resume.skipped || reduce.existing || !strictDamage() ||
+       assisted || diagnostic() || resume.skipped || reduce.existing || !strictDamage() ||
        ((placed || moved || repairOnly) && !nativeLists)){
         failRun("Damage verification unavailable. Disable external noclip and retry.");return;
     }

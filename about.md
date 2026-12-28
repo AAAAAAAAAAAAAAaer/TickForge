@@ -1,14 +1,16 @@
-# TickForge 1.9.1
+# TickForge 2.0.0 beta 1
+By flawed
 
-**Work on a copy.** Buff can move or remove existing hazards, including hand-placed objects. Choose a dedicated group. Select a previous TickForge group to repair its corridor.
+## Supported macros
+- **Echo** .echo (ECH2 v3–6 and META) and .echo.json
+- **Silicate** .slc, .slc1, .slc2, .slc3
+- **Eclipse** .gdr2 and binary GDR2 files named .gdr.json
 
-1. Open the matching level and Start Pos. Disable other playback bots and external noclip.
-2. Open **Buff**. Choose **Record** and press Stop at the end of the route, or use **Import macro** for an Eclipse GDR2 replay. Let the import finish.
-3. Use **Match** to set the timing interval to the recorded physics rate. Select **Presses**, **Presses + releases** or **Route only**. Choose **Buff** to apply edits.
-4. Wait for **0 deaths**. This requires a full replay with damage on and covers the recorded range only. **Recheck** tests the current geometry without editing it. Use **Options** to change the timing test.
+Choose **Import** to search the replay folders or browse to a file. Replays require matching physics. Use a single attempt at constant TPS.
 
-A **1F** press must fail early, late and skipped. Releases need both adjacent timings to fail. **Swift** groups repeated presses on the same button and step. **Show all** lists surviving variations and off-grid inputs. **Copy CSV** exports every timing row, not just the current page.
+## Editor tools
+Record or import a route on a copy of the level. **Check** scans the current level without editing. **Buff** creates a corridor. **Recheck** can correct matching hidden spikes in the selected group. Use a dedicated group.
 
-**Turbo** resumes supported trials from checkpoints. Dynamic layouts can require full replays. **Recording trail** controls the hitbox preview. Eclipse physics and noclip changes are temporary.
+**Spike margin** controls the minimum distance from the recorded hitbox in editor units. Reset restores **0.013**. Zero requests the closest safe fit. **Spike spacing** controls the gap between neighboring spikes.
 
-Stop keeps completed edits. Existing hazard corrections can require separate Undo actions. **Trim** tests matching spikes before removal and can open gaps. Undo restores a trimmed set. Capture again after changing the level.
+**Turbo replays** reuses safe checkpoints when possible. Verification still needs a full run from the beginning with damage enabled. Use **Deaths** to review or remove temporary markers. Stop cancels testing. Editor Undo reverses completed edits.

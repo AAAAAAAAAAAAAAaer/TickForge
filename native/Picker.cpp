@@ -121,7 +121,7 @@ struct MacroPicker final : Window {
         if(!initWindow(418,278))return false;
         session=s;setID("picker"_spr);
         label(m_mainLayer,"Replays",23,254,.60f,gold,103,"bigFont.fnt",0);
-        label(m_mainLayer,"Echo   /   Silicate   /   Eclipse",220,254,.55f,muted,168);
+        label(m_mainLayer,".echo   /   .slc   /   .gdr2",220,254,.55f,muted,168);
         browse=choice("browse"_spr,"Browse",356,254,86,23,menu_selector(MacroPicker::chooseFile),slate,aqua,.64f);
         search=TextInput::create(455.f,"Search by filename","chatFont.fnt");
         search->setFontScale(.85f);search->setPlaceholderScale(.76f);search->setScale(.84f);search->setMaxCharCount(72);

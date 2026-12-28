@@ -1,188 +1,192 @@
 #pragma once
 #include "Resume.hpp"
+#include "CheckpointWorld.hpp"
+#include "PlayerState.hpp"
 #include <memory>
-#include <map>
+
 
 namespace tf {
 using namespace forge;
-using geode::Ref;
-// The editor has no PlayLayer checkpoint loader. Use GD's own player
-// serializer and a value copy of the gameplay clock/state for static layouts.
+
 struct NativePoint {
-    Ref<PlayerCheckpoint> player;
     GJGameState game;
-    // In the editor, loadFromCheckpoint restores the render node but leaves
-    // the integrator at spawn. Keep the unrounded physics position as well.
-    decltype(PlayerObject::m_position) position{};
-    std::map<int,bool> held;
-    double remainder,timestamp,timePlayed,velocity,lastJump;
-    uint64_t random,replaySeed;
-    int step,tickIndex,clickIndex,clicks;
-    bool jumping,ringJump;
-    float speedAC;
-    std::vector<unsigned char> active;
-    explicit NativePoint(LevelEditorLayer* l):game(l->m_gameState){
-        auto p=l->m_player1;
-        player=PlayerCheckpoint::create();
-        if(!player)return;
-        position=p->m_position;
-        p->saveToCheckpoint(player);
-        held=p->m_holdingButtons;velocity=p->m_yVelocity;lastJump=p->m_lastJumpTime;
-        ringJump=p->m_stateRingJump;speedAC=p->m_playerSpeedAC;
-        remainder=l->m_extraDelta;timestamp=l->m_timestamp;timePlayed=l->m_timePlayed;
-        random=l->m_randomSeed;replaySeed=l->m_replayRandSeed;
-        step=l->m_currentStep;tickIndex=l->m_tickIndex;clickIndex=l->m_clickIndex;
-        clicks=l->m_clicks;jumping=l->m_jumping;
+    SavedPlayer p1;
+    std::unique_ptr<SavedPlayer> p2;
+    WorldFrame world;
+    decltype(LevelEditorLayer::m_queuedButtons) queued;
+    double remainder,timestamp,timePlayed;
+    uint64_t random,replaySeed,recordSeed;
+    int step,tickIndex,clickIndex,clicks,resumeTimer;
+    bool started;
+    bool jumping,between,substeps,clickOnSteps;
+    explicit NativePoint(LevelEditorLayer* l):game(l->m_gameState),queued(l->m_queuedButtons),
+        remainder(l->m_extraDelta),timestamp(l->m_timestamp),timePlayed(l->m_timePlayed),
+        random(l->m_randomSeed),replaySeed(l->m_replayRandSeed),recordSeed(l->m_recordSeed),
+        step(l->m_currentStep),tickIndex(l->m_tickIndex),clickIndex(l->m_clickIndex),clicks(l->m_clicks),resumeTimer(l->m_resumeTimer),started(l->m_started),
+        jumping(l->m_jumping),between(l->m_isBetweenSteps),substeps(l->m_clickBetweenSteps),clickOnSteps(l->m_clickOnSteps){}
+    bool take(LevelEditorLayer* l,NativeLayout const& layout,NativePoint const* prev){
+        if(!p1.take(l->m_player1))return false;
+        if(game.m_isDualMode || layout.twoPlayer){
+            p2=std::make_unique<SavedPlayer>();
+            if(!p2->take(l->m_player2))return false;
+        }
+        return world.take(l,layout,prev?&prev->world:nullptr);
     }
-    void load(LevelEditorLayer* l)const{
-        auto p=l->m_player1;
+    bool usable(LevelEditorLayer* l,NativeLayout const& layout)const{
+        return (!p2 || l->m_player2) && substeps==l->m_clickBetweenSteps && clickOnSteps==l->m_clickOnSteps &&
+               (!world.effects || l->m_effectManager) && world.matches(layout);
+    }
+    void load(LevelEditorLayer* l,NativeLayout const& layout)const{
         l->m_gameState=game;
-        p->loadFromCheckpoint(player);
-        p->m_position=position;
+        p1.load(l->m_player1);
+        if(p2)p2->load(l->m_player2);
+        world.load(l,layout);
+        // Loading players or toggles can itself modify GD's gameplay counters.
         l->m_gameState=game;
-        p->m_holdingButtons=held;p->m_yVelocity=velocity;p->m_lastJumpTime=lastJump;
-        p->m_stateRingJump=ringJump;p->m_playerSpeedAC=speedAC;
         l->m_extraDelta=remainder;l->m_timestamp=timestamp;l->m_timePlayed=timePlayed;
-        l->m_randomSeed=random;l->m_replayRandSeed=replaySeed;
+        l->m_randomSeed=random;l->m_replayRandSeed=replaySeed;l->m_recordSeed=recordSeed;
         l->m_currentStep=step;l->m_tickIndex=tickIndex;l->m_clickIndex=clickIndex;
-        l->m_clicks=clicks;l->m_jumping=jumping;
-        l->m_queuedButtons.clear();
+        l->m_clicks=clicks;l->m_jumping=jumping;l->m_isBetweenSteps=between;
+        l->m_resumeTimer=resumeTimer;l->m_started=started;
+        l->m_queuedButtons=queued;
     }
 };
-// Capture the native state immediately before each altered command. A
-// position match alone cannot distinguish a released button from a hold.
-struct InputState {
-    double x,y,velocity,gravity,clock;
-    float size,speed,gravityMod;
-    unsigned progress;
-    std::array<bool,18> flags;
-    static InputState read(LevelEditorLayer* l){
-        auto p=l->m_player1;
-        auto held=[&](int key){
-            auto it=p->m_holdingButtons.find(key);
-            return it!=p->m_holdingButtons.end() && it->second;
-        };
-        return {p->m_position.x,p->m_position.y,p->m_yVelocity,p->m_gravity,l->m_gameState.m_levelTime,
-            p->m_vehicleSize,p->m_playerSpeed,p->m_gravityMod,l->m_gameState.m_currentProgress,
-            {held(1),held(2),held(3),p->m_isShip,p->m_isBall,p->m_isDart,p->m_isRobot,p->m_isSpider,
-             p->m_isSwing,p->m_isBird,p->m_isUpsideDown,p->m_isSideways,p->m_isOnGround,p->m_isGoingLeft,
-             p->m_jumpBuffered,p->m_wasJumpBuffered,p->m_isDashing,l->m_gameState.m_isDualMode}};
-    }
-    bool operator==(InputState const&)const=default;
+
+// A logical click checkpoint is a whole native frame plus the immutable
+// substep/event slice through its exact physics tick. It is safe to share the
+// base of adjacent Swift inputs. Never run the editor from a partial update.
+struct CommandPoint {
+    int tick,cursor;
+    InputState state;
 };
+
 struct NativeResume {
+    ResumePlan plan;
+    NativeLayout layout;
     std::vector<int> targets;
     std::vector<InputState> states;
+    std::vector<CommandPoint> commands;
+    std::vector<std::unique_ptr<NativePoint>> saved;
+    PlayerObject *owner=nullptr,*other=nullptr;
+    LevelEditorLayer* layer=nullptr;
     int checkAt=-1;
+    size_t compareAt=0,commandAt=0;
+    bool enabled=false;
+    int skipped=0,failures=0;
+    uint64_t reused=0,count=0;
+    static constexpr size_t budget=48u*1024*1024;
+    size_t bytes=0;
+    void clear(){
+        enabled=false;checkAt=-1;skipped=0;compareAt=commandAt=bytes=0;
+        owner=other=nullptr;layer=nullptr;layout={};plan={};
+        saved.clear();targets.clear();states.clear();commands.clear();
+    }
+    // The original run alone populates the cache. A variation or a corrected
+    // run never becomes the input to a different trial.
+    void prepare(LevelEditorLayer* l,Tape const& tape,int rate,bool use,std::vector<Trial> const& jobs){
+        clear();
+        if(!use || failures>=2 || !l || tape.steps.empty() || jobs.size()<2)return;
+        for(auto t:jobs)if(t.which>=0){
+            int at=ResumePlan::branch(tape,t);
+            if(at<0){clear();return;}
+            targets.push_back(at);
+        }
+        if(targets.empty() || !layout.scan(l)){clear();return;}
+        for(auto const& e:tape.inputs)targets.push_back(e.tick);
+        std::sort(targets.begin(),targets.end());
+        targets.erase(std::unique(targets.begin(),targets.end()),targets.end());
+        size_t validation=targets.size()*sizeof(InputState)+tape.inputs.size()*sizeof(CommandPoint);
+        if(validation>budget/2){clear();return;}
+        bytes=validation;
+        states.reserve(targets.size());commands.reserve(tape.inputs.size());
+        plan.reset(tape,rate);
+        auto capacity=unsigned((budget-validation)/(sizeof(NativePoint)+2*sizeof(PlayerCheckpoint)+8192+layout.estimate()));
+        plan.schedule(tape,targets,capacity);
+        layer=l;enabled=true;
+    }
     bool check(LevelEditorLayer* l,int tick){
         if(!enabled || tick<0)return true;
         if(skipped){
-            if(tick!=checkAt)return true;
-            checkAt=-1;
-            auto i=std::lower_bound(targets.begin(),targets.end(),tick)-targets.begin();
-            return l->m_player1 && size_t(i)<states.size() && targets[i]==tick &&
-                   states[i]==InputState::read(l);
+            if(checkAt<0)return true;
+            if(compareAt>=targets.size() || tick>targets[compareAt])return false;
+            if(tick<targets[compareAt])return true;
+            if(!InputState::readable(l))return false;
+            auto actual=InputState::read(l);
+            auto const& expected=states[compareAt];
+            if(expected!=actual){
+                // An FPS/TPS bypass can introduce a sub-nanosecond residual.
+                // Resynchronize only this accumulator and only after every
+                // other field and the recorded tick duration match exactly.
+                if(!(std::abs(expected.remainder-actual.remainder)<=1e-9))return false;
+                actual.remainder=expected.remainder;
+                if(expected!=actual)return false;
+                l->m_extraDelta=expected.remainder;
+            }
+            ++compareAt;
+            if(tick==checkAt)checkAt=-1;
+            return true;
         }
         if(states.size()<targets.size() && targets[states.size()]==tick){
-            if(!l->m_player1){clear();return true;}
+            if(!InputState::readable(l)){clear();return true;}
             states.push_back(InputState::read(l));
         }
         return true;
     }
-    ResumePlan plan;
-    std::vector<std::unique_ptr<NativePoint>> saved;
-    std::vector<EnhancedGameObject*> interactive;
-    PlayerObject* owner=nullptr;
-    bool enabled=false;
-    int skipped=0,failures=0;
-    uint64_t reused=0,count=0;
-    void clear(){
-        targets.clear();states.clear();checkAt=-1;
-        enabled=false;owner=nullptr;saved.clear();plan.points.clear();interactive.clear();skipped=0;
-    }
-    void prepare(LevelEditorLayer* l,Tape const& tape,int rate,bool use,std::vector<Trial> const& jobs){
-        clear();
-        if(!use || failures>=2 || !l->m_objects || tape.steps.empty() ||
-           (l->m_levelSettings && l->m_levelSettings->m_twoPlayerMode))return;
-        for(unsigned i=0;i<l->m_objects->count();++i){
-            auto o=static_cast<GameObject*>(l->m_objects->objectAtIndex(i));
-            if(!o)continue;
-            using T=GameObjectType;
-            // Do not resume across persistent world changes or dynamic geometry.
-            if(o->m_isTrigger && !o->m_isColorTrigger && o->m_objectID!=31 &&
-               o->m_objectID!=1007 && o->m_objectID!=1006)return;
-            switch(o->m_objectType){
-                case T::Solid:case T::Hazard:case T::Slope:case T::Decoration:continue;
-                case T::DualPortal:case T::SoloPortal:case T::Breakable:case T::CollisionObject:
-                case T::CustomRing:case T::AnimatedHazard:case T::Collectible:case T::UserCoin:
-                case T::SecretCoin:case T::TeleportOrb:case T::TeleportPortal:return;
-                case T::Modifier:
-                    if(o->m_objectID!=31 && o->m_objectID!=200 && o->m_objectID!=201 &&
-                       o->m_objectID!=202 && o->m_objectID!=203 && o->m_objectID!=1334 &&
-                       !o->m_isColorTrigger && o->m_objectID!=1007 && o->m_objectID!=1006)return;
-                    break;
-                default:break;
-            }
-            if(auto obj=geode::cast::typeinfo_cast<EnhancedGameObject*>(o))interactive.push_back(obj);
-            if(interactive.size()>8192)return;
+    bool measured(LevelEditorLayer* l,int tick,int cursor){
+        if(!enabled || !cursor)return true;
+        if(skipped){
+            if(checkAt<0 || commandAt>=commands.size())return true;
+            auto& expected=commands[commandAt];
+            if(expected.tick>tick)return true;
+            if(expected.tick!=tick || expected.cursor!=cursor || !InputState::readable(l) ||
+               expected.state!=InputState::read(l))return false;
+            ++commandAt;return true;
         }
-        for(auto t:jobs)if(t.which>=0)targets.push_back(ResumePlan::branch(tape,t));
-        std::sort(targets.begin(),targets.end());
-        targets.erase(std::unique(targets.begin(),targets.end()),targets.end());
-        if(targets.empty())return;
-        plan.reset(tape,rate);enabled=true;
-    }
-    void prepareRecording(LevelEditorLayer* l,bool use){
-        Tape start;start.tick(1.f/240);start.inputs.push_back({int(maxSteps)-1});
-        prepare(l,start,240,use,{{0,int(maxSteps)-1,-1}});
+        if(!commands.empty() && cursor==commands.back().cursor)return true;
+        if(!InputState::readable(l)){clear();return true;}
+        commands.push_back({tick,cursor,InputState::read(l)});
+        return true;
     }
     void capture(LevelEditorLayer* l,Boundary b){
-        if(!enabled || b.tick+3>targets.back())return;
-        if(plan.points.size()>=ResumePlan::limit && b.tick>=plan.next){
-            // Unknown-length recording. Thin equally across the whole timeline.
-            for(size_t j=0;j<saved.size()/2;++j){
-                plan.points[j]=plan.points[2*j+1];saved[j]=std::move(saved[2*j+1]);
-            }
-            saved.resize(saved.size()/2);plan.points.resize(saved.size());plan.stride*=2;
-            plan.next=plan.points.back().tick+plan.stride;
-        }
-        if(!plan.due(b.tick))return;
+        if(!enabled || b.tick>=targets.back() || !plan.due(b.tick))return;
         auto p=l->m_player1;auto& g=l->m_gameState;
-        if(!p || p->m_isPlatformer || g.m_isDualMode || !g.m_dynamicMoveActions.empty() ||
-           !g.m_dynamicRotateActions.empty() || !g.m_gameEventTriggers.empty() ||
-           !g.m_stateObjects.empty() || g.m_activatedObjectIDs.size()>4096 ||
-           g.m_gameObjectPhysics.size()>128 || (owner && owner!=p)){clear();return;}
-        if(p->m_isDashing || p->m_isOnSlope || p->m_wasOnSlope ||
-           (p->m_touchingRings && p->m_touchingRings->count()))return;
-        owner=p;
+        if(!InputState::readable(l) || layer!=l || (owner && (p!=owner || other!=l->m_player2))){
+            clear();return;
+        }
+        if(!g.m_dynamicMoveActions.empty() || !g.m_dynamicRotateActions.empty() ||
+           // GD inserts empty event buckets on the very first jump.
+           // Only a registered listener represents extra trigger state.
+           std::any_of(g.m_gameEventTriggers.begin(),g.m_gameEventTriggers.end(),
+               [](auto const& event){return !event.second.empty();}) || !g.m_stateObjects.empty() ||
+           g.m_activatedObjectIDs.size()>4096 || g.m_gameObjectPhysics.size()>512 ||
+           l->m_queuedButtons.size()>4096)return;
+        size_t cost=sizeof(NativePoint)+sizeof(PlayerCheckpoint)*(1+(g.m_isDualMode || layout.twoPlayer))+
+            layout.estimate()+8192+g.m_activatedObjectIDs.size()*80+g.m_gameObjectPhysics.size()*256+
+            g.m_positionHistory.size()*sizeof(float)+l->m_queuedButtons.size()*sizeof(l->m_queuedButtons[0]);
+        if(bytes+cost>budget)return;
         auto point=std::make_unique<NativePoint>(l);
-        if(!point->player){clear();return;}
-        point->active.reserve(interactive.size());
-        for(auto o:interactive)
-            point->active.push_back(o->m_activated | (o->m_activatedByPlayer1<<1) | (o->m_activatedByPlayer2<<2));
+        if(!point->take(l,layout,saved.empty()?nullptr:saved.back().get()))return;
+        owner=p;other=l->m_player2;bytes+=cost;
         plan.add(b);saved.push_back(std::move(point));
     }
     bool restore(LevelEditorLayer* l,Tape const& tape,Trial job,auto const& actions,Boundary& out){
-        if(!enabled || !owner || owner!=l->m_player1 || l->m_gameState.m_isDualMode || states.size()!=targets.size())return false;
+        if(!enabled || !owner || l!=layer || owner!=l->m_player1 || other!=l->m_player2 ||
+           states.size()!=targets.size() || !layout.compatible(l))return false;
         int k=plan.pick(tape,job,actions);
+        // Avoid teleporting moving editor objects between spatial sections.
+        // Rebuild their motion from the newest base with a matching pose.
+        while(k>=0 && !saved[k]->usable(l,layout))--k;
         if(k<0)return false;
-        loadPoint(l,k,out);checkAt=ResumePlan::branch(tape,job);return true;
-    }
-    bool before(LevelEditorLayer* l,Tape const& tape,int first,auto const& actions,Boundary& out){
-        if(!enabled || !owner || owner!=l->m_player1 || l->m_gameState.m_isDualMode || first<3)return false;
-        int k=plan.before(tape,first,actions);
-        if(k<0)return false;
-        loadPoint(l,k,out);checkAt=-1;return true;
-    }
-    void loadPoint(LevelEditorLayer* l,int k,Boundary& out){
-        auto& point=*saved[k];
+        int branch=ResumePlan::branch(tape,job);
         out=plan.points[k];
-        point.load(l);
-        for(size_t j=0;j<interactive.size();++j){
-            auto o=interactive[j];unsigned flags=point.active[j];
-            o->m_activated=flags&1;o->m_activatedByPlayer1=flags&2;o->m_activatedByPlayer2=flags&4;
-        }
-        skipped=out.tick+1;
+        auto it=std::lower_bound(targets.begin(),targets.end(),branch);
+        if(it==targets.end() || *it!=branch)return false;
+        compareAt=std::upper_bound(targets.begin(),targets.end(),out.tick)-targets.begin();
+        commandAt=std::upper_bound(commands.begin(),commands.end(),out.tick,
+            [](int tick,CommandPoint const& c){return tick<c.tick;})-commands.begin();
+        saved[k]->load(l,layout);
+        skipped=out.tick+1;checkAt=branch;
+        return true;
     }
 };
 }

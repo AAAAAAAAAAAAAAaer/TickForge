@@ -4,18 +4,19 @@ namespace tf {
 
 void Session::cacheFrame() {
     if(stage!=Stage::timing || testIndex || !resume.enabled || tick<0 || tick+1>=int(tape.steps.size()) ||
-       failTick>=0 || !failure.empty() || seen!=1 || tape.steps[tick].mask!=1)return;
+       failTick>=0 || !failure.empty() || seen!=tape.steps[tick].mask || !(seen&1))return;
     resume.capture(level,{tick,frame,cursor});
 }
 
 void Session::resumeTrial() {
-    if(!hasBaseline || !testIndex || !resume.enabled || tick!=-1 || frame || !failure.empty() ||
+    if(stage!=Stage::timing || !hasBaseline || !testIndex || !resume.enabled || tick!=-1 || frame || !failure.empty() ||
        trials[testIndex].which<0)return;
     Boundary b{};
     if(!resume.restore(level,tape,trials[testIndex],actions,b))return;
-    tick=b.tick;frame=b.frame;cursor=b.cursor;seen=1;
+    tick=b.tick;frame=b.frame;cursor=b.cursor;seen=tape.steps[tick].mask;
     setHUD(fmt::format("Resume F{}  /  {}",tick+1,hud->getString()),aqua);
-    if(!rect(level->m_player1).same(tape.steps[tick].primary,0.f))
+    if(!rect(level->m_player1).same(tape.steps[tick].primary,0.f) ||
+       ((seen&2) && (!level->m_player2 || rect(level->m_player2)!=tape.after(tape.steps[tick],1))))
         failure="Restored player position changed.";
 }
 
@@ -74,7 +75,18 @@ float Session::replayFrame() {
         level->m_queuedButtons=it->second;
         for(auto& b:level->m_queuedButtons)b.m_timestamp+=level->m_timestamp;
     }
-    return tape.frames[frame++];
+    // Eclipse carries a fractional tick between updates. Replaying the
+    // display delta with a new remainder can add a physics tick at the
+    // tail. For fixed-rate imports target the recorded cumulative step
+    // count, keeping queued substep timestamps on their native schedule.
+    auto index=frame++;
+    if(importRate>240 && queues.empty() && !level->m_clickBetweenSteps &&
+       tape.frameEnds.size()==tape.frames.size()){
+        auto count=tape.frameEnds[index]-tick;
+        if(count>0 && count<=int(tape.steps.size()))
+            return float(count/importRate);
+    }
+    return tape.frames[index];
 }
 
 // Sample only while this editor owns an active recording or timing test.
@@ -84,10 +96,14 @@ bool Session::live(GJBaseGameLayer* l)const {
 }
 
 void Session::finish(std::string msg,bool show) {
-    restoreDamage();collecting=nullptr;
+    restoreDamage();collecting=nullptr;refreshing=false;refreshed.reset();
     if(mode==Mode::test){
+        lastResumes=resume.count;lastReused=resume.reused;lastFallbacks=resume.failures;
+        // Retain real hits from a failed scan so a following Buff cannot
+        // bypass the original-hazard guard. prime() checks object liveness.
+        if(stage!=Stage::diagnose || hasEdits())contacts.clear();
         stage=Stage::timing;
-        contacts.clear();constraints.clear();candidates.clear();
+        constraints.clear();candidates.clear();
         if(hasEdits()){
             original.reset();solidIndex={};liveSolids={};lastSolid.clear();
             shape={};sizes.clear();
@@ -100,12 +116,13 @@ void Session::finish(std::string msg,bool show) {
     }
     if(resume.count || resume.failures)log::info("Checkpoint resumes: {} / {} physics steps skipped / {} fallbacks",
         resume.count,resume.reused,resume.failures);
-    if(mode!=Mode::record || tape.steps.empty())resume.clear();
+    resume.clear();
     if(tape.steps.empty()){
         queues.clear();queuedCount=0;contacts.clear();constraints.clear();
         liveSolids={};lastSolid.clear();importRate=0;
     }
     actions={};
+    if(importing && !tape.steps.empty())source=std::move(static_cast<SourceInfo&>(macro));
     importing=false;macro={};
     started={};simulatedSteps=0;
     resetReduction();
@@ -113,7 +130,7 @@ void Session::finish(std::string msg,bool show) {
     log::info("{}",status);
     if(ghost){ghost->removeFromParent();ghost=nullptr;}
     running=pending=inside=inject=false;
-    mode=Mode::idle;openDelay=show?3:0;
+    mode=Mode::idle;openDelay=show?3:0;drawIncidents();
     hud->setVisible(false);
 }
 
@@ -124,6 +141,7 @@ void Session::importDue() {
     auto progress=level->m_gameState.m_currentProgress>>1;
     while(!invalid && !damaged && macroAt<macro.events.size() && unsigned(macro.events[macroAt].tick)<=progress){
         auto e=macro.events[macroAt++];
+        if(macroAt<=3)log::info("{} input F{} -> step {} (GD frame {})",macro.name(),e.tick,tape.steps.size()-1,progress);
         e.tick=int(tape.steps.size())-1;
         tape.inputs.push_back(e);
         if(e.down){++directPresses;++recordedPresses;}
@@ -133,17 +151,19 @@ void Session::importDue() {
 }
 
 void Session::launchMacro(Macro input) {
+    if(!input.rates.empty()){
+        status="TPS changes need a constant-rate export. No inputs played.";openDelay=1;return;
+    }
     record();
     importRate=input.rate;macro=std::move(input);importing=true;macroAt=0;endImport=1e30;
-    log::info("Importing {} Eclipse inputs, {} presses, file rate {} TPS",macro.events.size(),macro.presses,macro.rate);
+    log::info("Importing {} {} inputs, {} presses, file rate {} TPS",macro.events.size(),macro.name(),macro.presses,macro.rate);
 }
 
 void Session::record() {
-    importRate=0;importRateChecked=false;resetRepairs();resume.clear();
+    source={};importRate=0;importRateChecked=false;resetRepairs();resume.clear();
     resume.failures=0;resume.count=resume.reused=0;
     trimmed=-1;readOnly=false;builtStamp=0;
     turbo=Mod::get()->getSettingValue<bool>("turbo");
-    resume.prepareRecording(level,turbo);
     importing=false;macro={};macroAt=0;endImport=1e30;
     failure.clear();queuedCount=0;actions={};recordedPresses=0;
     resetReduction();
@@ -162,6 +182,7 @@ void Session::begin() {
     }
     pending=false;
     if(!matchPhysics()){finish("Set Eclipse Physics Bypass to the recorded rate and retry.");return;}
+    if(markers)markers->setVisible(false);
     if(mode==Mode::test){
         if(testIndex<0 || testIndex>=int(trials.size()) || tape.steps.empty()){
             failRun("Missing replay data. Record again.");return;
@@ -190,24 +211,15 @@ void Session::begin() {
         setHUD(fmt::format("{}   /   {} {}/{}   /   {}{}  |  Stop",title,phase,testIndex+1,trials.size(),swift,
             t.which<0?"Original":(!t.side?"Skip press":t.side<0?"1 tick early":"1 tick late")),gold);
     }
-    else setHUD(importing?"Eclipse import  /  Stop to cancel":"REC   |   Stop to finish");
+    else setHUD(importing?fmt::format("{} import  /  Stop to cancel",macro.name()):"REC   |   Stop to finish");
     ui->onPlaytest(ui->m_playtestBtn);
     if(level->m_playbackMode!=PlaybackMode::Playing){
         finish("Could not start a playtest. Check the start position.");return;
     }
     running=true;
-    if(mode==Mode::test){
-        if(stage==Stage::timing)resumeTrial();
-        else if(stage!=Stage::finalRun){
-            Boundary b{};
-            if(resume.before(level,tape,firstUnsafe,actions,b)){
-                tick=b.tick;frame=b.frame;cursor=b.cursor;seen=1;
-                setHUD(fmt::format("Resume F{} / {}",tick+1,hud->getString()),aqua);
-                if(!rect(level->m_player1).same(tape.steps[tick].primary,0.f))
-                    failure="Correction checkpoint mismatch.";
-            }
-        }
-    }
+    auto seed=importing?macro.seed:source.seed;
+    if(seed){level->m_randomSeed=*seed;level->m_replayRandSeed=*seed;}
+
     if(mode==Mode::record)makePreview();
 }
 
@@ -264,7 +276,7 @@ void Session::completeRecord() {
     int swift=0,burst=0;
     for(auto slot:timings(tape.inputs))if(slot.clicks>1){++swift;burst=slot.clicks;}
     if(swift)status+=swift==1?fmt::format(" / Swift Click x{}",burst):fmt::format(" / {} Swift Clicks",swift);
-    if(!contacts.empty())status=fmt::format("{}   /   {} TPS   /   Buff can edit {} {}",pressCount(tape.presses()),rate,contacts.size(),contacts.size()==1?"hazard":"hazards");
+    if(!contacts.empty())status=fmt::format("{}   /   {} TPS   /   See Deaths for {} {}",pressCount(tape.presses()),rate,contacts.size(),contacts.size()==1?"hazard":"hazards");
     finish(status);
 }
 
@@ -327,10 +339,11 @@ void Session::onCommand(float dt) {
     if(tick>=0 && !(seen&1)){
         failure="Missing player collision sample. No timing result.";return;
     }
-    if(tick>=0 && tick<int(tape.steps.size()) && seen!=tape.steps[tick].mask &&
+    if(!refreshing && tick>=0 && tick<int(tape.steps.size()) && seen!=tape.steps[tick].mask &&
         (trials[testIndex].which<0 || tick<std::min(trials[testIndex].at,tape.inputs[trials[testIndex].which].tick)))
         failure="Player count changed before the test.";
     ++tick; seen=0;
+    if(refreshing && refreshed)refreshed->tick(dt);
     if(tick<int(tape.steps.size()) && dt!=tape.steps[tick].dt)
         failure="Physics steps changed. Disable sub-tick input mods and retry.";
 }
@@ -408,6 +421,12 @@ void Session::collision(int p,Box before,Box after,bool hit) {
         if(tick<0 || tick>=int(tape.steps.size()) || !failure.empty() ||
            (failTick>=0 && failTick!=tick))return;
         seen|=1u<<p;
+        if(refreshing && refreshed){
+            if(hit || !before.valid() || !after.valid() || refreshed->steps.size()!=size_t(tick+1)){
+                failure="Invalid current-level collision trace.";return;
+            }
+            refreshed->sample(p,before,after);return;
+        }
         auto job=trials[testIndex];
         auto const& ref=tape.steps[tick];
         bool prefix=job.which<0 || tick<std::min(job.at,tape.inputs[job.which].tick);

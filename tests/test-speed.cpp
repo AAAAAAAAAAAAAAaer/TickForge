@@ -47,11 +47,11 @@ int main(){
     Trial late{2,44001,1},early{2,43999,-1},skip{2,44000,0};
     auto a=shifted(t.inputs,late);
     assert(replayBudget(false,t,late,a,0,-1).ms==6);
-    assert(replayBudget(true,t,late,a,0,-1).ms==80);
-    assert(replayBudget(true,t,late,a,2,43935).ms==36);
-    assert(replayBudget(true,t,skip,shifted(t.inputs,skip),2,44020).ms==36);
-    assert(replayBudget(true,t,late,a,4,47000).ms==60);
-    assert(replayBudget(true,t,{},t.inputs,4,51499).ms==36);
+    assert(replayBudget(true,t,late,a,0,-1).ms==15);
+    assert(replayBudget(true,t,late,a,2,43935).ms==9);
+    assert(replayBudget(true,t,skip,shifted(t.inputs,skip),2,44020).ms==9);
+    assert(replayBudget(true,t,late,a,4,47000).ms==12);
+    assert(replayBudget(true,t,{},t.inputs,4,51499).ms==9);
     for(auto budget:{standard,focused,quiet,repeated}){
         int n=replaySlice<Clock>([&](ReplayBudget& out){out=budget;return true;});
         assert(n==budget.frames);

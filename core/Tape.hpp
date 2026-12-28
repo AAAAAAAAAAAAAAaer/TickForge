@@ -74,6 +74,9 @@ struct Tape {
     std::deque<Step> steps;
     std::vector<Event> inputs;
     std::vector<float> frames;
+    // Last complete physics tick in each native editor update, including
+    // repeated entries on display frames with no physics tick.
+    std::vector<int> frameEnds;
     double clock=0;
 
 private:
@@ -135,6 +138,7 @@ public:
             if(s.extra)details.resize(s.extra-1);
             steps.pop_back();
         }
+        for(auto it=frameEnds.rbegin();it!=frameEnds.rend() && *it>=count;++it)*it=count-1;
         std::erase_if(inputs,[&](auto e){return e.tick>=count;});
         clock=count ? steps.back().time+steps.back().dt : 0;
     }

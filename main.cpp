@@ -21,7 +21,10 @@ class $modify(TFPlaytest,LevelEditorLayer){
         if(s && s==tf::current && s->level==this)s->manualStop();
     }
     void playerTookDamage(PlayerObject* p){
-        if(auto s=tf::current;s && s->live(this))s->damage();
+        if(auto s=tf::current;s && s->live(this)){
+            if(s->recover(p)){p->m_isDead=false;return;}
+            s->damage();
+        }
         LevelEditorLayer::playerTookDamage(p);
     }
     void updateEditor(float dt){
@@ -31,19 +34,22 @@ class $modify(TFPlaytest,LevelEditorLayer){
             if(s->importing)m_queuedButtons.clear();
             s->saveFrame(dt);
             LevelEditorLayer::updateEditor(dt);
-            if(s==tf::current && s->live(this) && !s->tape.steps.empty() && s->contacts.empty() &&
-               !s->damaged && !s->invalid && s->tape.steps.back().mask==1)
-                s->resume.capture(this,{int(s->tape.steps.size())-1,int(s->tape.frames.size()),int(s->tape.inputs.size())});
+            if(s==tf::current && s->live(this) && !s->invalid && !s->damaged)
+                s->tape.frameEnds.push_back(int(s->tape.steps.size())-1);
             return;
         }
         if(!s->strictDamage()){s->failure="Noclip was enabled during verification.";return;}
+        // Apply after the outer display scheduler has consumed its own delta.
+        // Loading inside begin() lets the next display update alter m_extraDelta.
+        if(s->tick<0 && !s->frame)s->resumeTrial();
         // Each iteration is a full, unmodified editor frame, even at 6000 TPS.
         replaySlice([&](ReplayBudget& budget){
             if(s!=tf::current || !s->live(this) || s->mode!=tf::Mode::test ||
                s->exhausted() || s->tick+1>=s->expectedSteps() ||
                !s->failure.empty() || s->failTick>=0 || s->ui->m_isPaused)return false;
             budget=replayBudget(s->turbo,s->tape,s->trials[s->testIndex],s->actions,s->cursor,s->tick);
-            LevelEditorLayer::updateEditor(s->replayFrame());
+            auto delta=s->replayFrame();
+            LevelEditorLayer::updateEditor(delta);
             if(s==tf::current && s->live(this))s->cacheFrame();
             return true;
         });
@@ -123,7 +129,12 @@ class $modify(TFTicks,GJBaseGameLayer){
         if(s!=tf::current || !s->live(this))return;
         if(s->importing)s->importDue();
         s->inside=false;
-        if(s->mode==tf::Mode::test)s->playInputs();
+        if(s->mode==tf::Mode::test){
+            s->playInputs();
+            if(s->stage==tf::Session::Stage::timing && (s->testIndex==0 || s->resume.skipped) &&
+               s->failure.empty() && s->failTick<0 && !s->resume.measured(s->level,s->tick,s->cursor))
+                s->failure="Checkpoint command state changed.";
+        }
     }
     void collisionCheckObjects(PlayerObject* p,std::vector<GameObject*>* objects,int count,float dt){
         auto s=tf::current;
@@ -156,6 +167,9 @@ class $modify(TFTicks,GJBaseGameLayer){
             if(watch && (hit==1 || p->m_isDead) && (s->mode!=tf::Mode::record || !s->damaged))
                 log::info("GD hit P{} at ({},{}) / {} candidates / {} solids / hit {} dead {}",player+1,before.x(),before.y(),s->candidates.size(),m_solidCollisionObjectsCount,hit,p->m_isDead);
             if(bypass && s->mode==tf::Mode::test)s->failure="External damage bypass detected. No verified result.";
+            if((hit==1 || p->m_isDead) && s->recover(p)){
+                p->m_isDead=false;hit=0;
+            }
             s->collision(player,before,tf::rect(p),hit==1 || p->m_isDead);
         }
         return hit;

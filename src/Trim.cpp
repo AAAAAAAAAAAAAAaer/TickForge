@@ -53,7 +53,7 @@ bool Session::applyTrim() {
         auto undo=UndoObject::createWithArray(cut,UndoCommand::DeleteMulti);
         if(!undo){status="Undo unavailable. Nothing removed.";return false;}
         ui->deselectAll();
-        removeBatch(cut);
+        resume.clear();removeBatch(cut);
         level->addToUndoList(undo,false);
         level->m_groupsChanged=true;
         ui->updateButtons();ui->updateObjectInfoLabel();
@@ -170,7 +170,7 @@ int Session::commitReplacements() {
     ui->deselectAll();
     for(auto i=cut.rbegin();i!=cut.rend();++i){
         auto o=static_cast<GameObject*>(items->objectAtIndex(*i));
-        level->removeObject(o,true);
+        resume.clear();level->removeObject(o,true);
         items->removeObjectAtIndex(*i);
     }
     placed-=int(cut.size());sizes.clear();

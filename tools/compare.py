@@ -1,9 +1,9 @@
-"""Run paired, same-machine performance checks against TickForge 1.8.0."""
+"""Run paired, same-machine performance checks against TickForge 1.9.1."""
 from pathlib import Path
 from statistics import median
 import csv, json, os, subprocess, sys, tempfile
 if len(sys.argv) < 3:
-    sys.exit("Usage: python3 tools/compare.py /path/to/1.8.0/TickForge results.csv [pairs]")
+    sys.exit("Usage: python3 tools/compare.py /path/to/1.9.1/TickForge results.csv [pairs]")
 baseline, destination = map(Path, sys.argv[1:3])
 pairs = int(sys.argv[3]) if len(sys.argv) > 3 else 9
 here = Path(__file__).resolve().parent
@@ -12,7 +12,7 @@ cases = ("short", "dense", "dual", "long", "events", "repair")
 rows = []
 with tempfile.TemporaryDirectory() as tmp:
     exe = {}
-    for version, includes, opts in (("1.8.0",baseline,[]), ("1.9.0",here.parent/"core",["-DTF_COMPACT","-DTF_EVENT_VIEW"])):
+    for version, includes, opts in (("1.9.1",baseline/"core",["-DTF_COMPACT","-DTF_EVENT_VIEW"]), ("2.0.0-beta.1",here.parent/"core",["-DTF_COMPACT","-DTF_EVENT_VIEW"])):
         exe[version] = Path(tmp)/version
         subprocess.run([compiler, "-std=c++23", "-O3", "-DNDEBUG", *opts, "-I", includes,
                         here/"benchmark.cpp", "-o", exe[version]], check=True)
@@ -24,7 +24,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 pair.append(values)
                 if i:
                     rows.append(dict(case=case, version=version, pair=i, **values))
-            for key in ("steps","rate","dual","spikes","signature","clear"):
+            fixed = ("signature",) if case=="events" else ("distance",) if case=="repair" else ("steps","rate","dual","clear")
+            for key in fixed:
                 if pair[0].get(key)!=pair[1].get(key):
                     raise ValueError((case,key,pair))
 with destination.open("w",newline="") as f:

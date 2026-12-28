@@ -7,10 +7,14 @@
     },
     "id": "tickforge.tickforge",
     "name": "TickForge",
-    "version": "v1.9.1",
-    "developer": "TickForge",
-    "description": "Correct hazard collisions, keep spikes clear of solids and verify the full recording with damage on. Includes Eclipse GDR2 import and one-frame checks.",
+    "version": "v2.0.0-beta.1",
+    "developer": "flawed",
+    "description": "Buff and verify editor routes. Import Echo (.echo, .echo.json), Silicate (.slc, .slc1\u20133) and Eclipse (.gdr2, binary .gdr.json).",
     "settings": {
+        "formats": {
+            "type": "title",
+            "name": "Echo (.echo)  /  Silicate (.slc)  /  Eclipse (.gdr2)"
+        },
         "turbo": {
             "name": "Turbo replays",
             "description": "Resume from verified checkpoints on supported layouts. Full original runs still check the route. Turn off to replay every trial from the start.",

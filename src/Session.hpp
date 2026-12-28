@@ -5,6 +5,7 @@
 #include "Replay.hpp"
 #include "Correction.hpp"
 #include "Macro.hpp"
+#include "Incidents.hpp"
 #include <chrono>
 #include <memory>
 
@@ -29,6 +30,7 @@ struct Session;
 inline Session* current=nullptr;
 void panel(Session* s);
 Box rect(GameObject* object);
+Physics physics(PlayerObject* player,LevelEditorLayer* level);
 
 // One editor owns a session. All game objects are borrowed from that editor,
 // and are accessed only on its update thread. An immutable recording is shared
@@ -75,7 +77,17 @@ struct Session : CCNode {
     int trimmed=-1;
     std::vector<int> maskedAt;
     bool hasEdits()const{return placed || repairOnly || trimmed>=0;}
-    bool recheck();
+    bool recheck(bool repair=true);
+    Incidents incidents;
+    Ref<CCDrawNode> markers=nullptr;
+    void drawIncidents();
+    bool recover(PlayerObject* player);
+    void markIncident(PlayerObject* p,GameObject* o,int at,Box obstacle);
+    bool onlyGenerated();
+    int passes=0,unknownDeath=-1;
+    bool refreshing=false,assisted=false;
+    std::unique_ptr<Tape> refreshed;
+    SourceInfo source;
     int liveCount=0;
     std::vector<int> windows;
     std::unordered_map<int,std::vector<PlayerButtonCommand>> queues;
@@ -86,7 +98,8 @@ struct Session : CCNode {
     bool guarded=true;
     bool turbo=true;
     std::chrono::steady_clock::time_point started{};
-    uint64_t simulatedSteps=0;
+    uint64_t simulatedSteps=0,lastResumes=0,lastReused=0;
+    int lastFallbacks=0;
     NativeResume resume;
     Reduction reduce;
     std::vector<GameObject*> eligible;

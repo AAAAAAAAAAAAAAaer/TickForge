@@ -14,6 +14,8 @@ bool Session::checking()const {return mode==Mode::record || originalJob();}
 void Session::resetRepairs() {
     stage=Stage::timing;repairOnly=scanned=false;contactData=0;
     moved=deleted=cleanupCount=offGrid=checksMade=0;lastUnsafe=-1;firstUnsafe=INT32_MAX;
+    incidents.clear();unknownDeath=-1;assisted=false;passes=0;refreshing=false;refreshed.reset();
+    drawIncidents();
     candidates.clear();contacts.clear();attempts.clear();constraints.clear();solidIndex={};
     collecting=nullptr;recordStamp=0;localEnd=-1;liveSolids={};lastSolid.clear();nativeLists=false;
 }
@@ -65,7 +67,7 @@ void Session::inspectCandidates(std::vector<GameObject*>& list,int& count,int st
         return;
     }
     nativeLists=true;
-    for(int i=start;i<count;i++)if(list[i])candidates.push_back(list[i]);
+    if(diagnostic())for(int i=start;i<count;i++)if(list[i])candidates.push_back(list[i]);
     if(diagnostic())count=start;
 }
 
@@ -95,6 +97,7 @@ void Session::sampleContacts(PlayerObject* p) {
             }
         }
     }
+    if(!diagnostic())return;
     if(!a.valid()){if(mode==Mode::record)invalid=true;else failure="Invalid live player hitbox.";return;}
     for(auto o:candidates){
         if(o->getGroupDisabled() || o->m_isDecoration || o->m_isNoTouch)continue;
@@ -106,6 +109,7 @@ void Session::sampleContacts(PlayerObject* p) {
             auto ob=o->getOrientedBox(),pb=p->getOrientedBox();
             if(ob && pb && !ob->overlaps(pb))continue;
         }
+        markIncident(p,o,at,b);
         auto& c=contacts[o];c.uid=o->m_uniqueID;c.type=o->m_objectID;
         auto total=c.times[side].size()+c.relative.size();
         c.add(at,side,a,b);
@@ -115,7 +119,7 @@ void Session::sampleContacts(PlayerObject* p) {
             failure="Too many hazard contacts. Record a shorter section.";return;
         }
         firstUnsafe=std::min(firstUnsafe,at);
-        if(!diagnostic() && failTick<0)failTick=at;
+
     }
 }
 
@@ -153,6 +157,7 @@ bool Session::reposition(GameObject* o,Spot target) {
 }
 
 bool Session::correctContacts(Guard const& route) {
+    if(!onlyGenerated())return false;
     if(contacts.empty())return true;
     if(level->m_playbackMode!=PlaybackMode::Not || !level->m_objects || stamp()!=builtStamp){
         status="Level changed. No correction applied.";return false;
@@ -280,6 +285,7 @@ bool Session::correctContacts(Guard const& route) {
         ++attempts[q.o->m_uniqueID];auto pos=q.o->getRealPosition();
         log::info("Corrected hazard {} ({},{}) -> ({},{})",q.o->m_uniqueID,q.from.x,q.from.y,pos.x,pos.y);
     }
+    resume.clear();
     moved+=int(move.size());deleted+=int(cut.size());
     level->m_groupsChanged=true;ui->updateButtons();ui->updateObjectInfoLabel();
     builtStamp=stamp();contacts.clear();return true;
@@ -300,6 +306,7 @@ bool Session::prime() {
     // A rejected previous plan must not leave inferred buried objects or
     // search constraints attached to the next group the user selects.
     std::erase_if(contacts,[](auto const& pair){return pair.second.earliest==INT32_MAX;});
+    if(!onlyGenerated())return false;
     for(auto& [object,contact]:contacts)contact.solid=false;
     constraints.clear();attempts.clear();repairOnly=scanned=false;hazardLayer=0;
     original.reset();
@@ -316,4 +323,55 @@ bool Session::prime() {
     return true;
 }
 
+void Session::markIncident(PlayerObject* p,GameObject* o,int at,Box obstacle){
+    if(at<0)return;
+    assisted=true;
+    if(!incidents.add(at,p==level->m_player2,o?o->m_uniqueID:-1,o?o->m_objectID:0,
+                      physics(p,level),obstacle,o && signature(o))){
+        failure="Too many distinct deaths. Record a shorter route.";invalid=mode==Mode::record;
+    }
+}
+
+bool Session::recover(PlayerObject* p){
+    if(!diagnostic() || !p || (p!=level->m_player1 && p!=level->m_player2))return false;
+    int at=mode==Mode::record?int(tape.steps.size())-1:tick;
+    if(at<0 || at>=int(tape.steps.size()))return false;
+    // The editor damage callback has no object argument. Trust a pointer only
+    // if this collision actually supplied it. Contacts already cover hazards.
+    GameObject* object=nullptr;
+    auto n=level->m_solidCollisionObjectsCount;
+    auto& solid=level->m_solidCollisionObjects;
+    for(int i=0;i<n && i<int(solid.size());++i)
+        if(solid[i] && solid[i]==p->m_collidedObject){object=solid[i];break;}
+    markIncident(p,object,at,object?rect(object):Box{});
+    if(unknownDeath<0)unknownDeath=at;
+    return true;
+}
+
+bool Session::onlyGenerated(){
+    if(unknownDeath>=0){
+        status=fmt::format("Original level death at F{}. See Deaths. No repair attempted.",unknownDeath);return false;
+    }
+    if(contacts.empty())return true;
+    std::unordered_set<GameObject*> live;
+    auto objects=level->m_objects;
+    for(unsigned i=0;objects && i<objects->count();++i)
+        live.insert(static_cast<GameObject*>(objects->objectAtIndex(i)));
+    std::unordered_set<GameObject*> owned;
+    if(batch && batch->m_objects)for(unsigned i=0;i<batch->m_objects->count();++i)
+        owned.insert(static_cast<GameObject*>(batch->m_objects->objectAtIndex(i)));
+    int first=INT32_MAX;
+    for(auto& [o,c]:contacts){
+        if(!live.contains(o) || o->m_uniqueID!=c.uid || o->m_objectID!=c.type){
+            status="Hazards changed. Run Check again.";return false;
+        }
+        if(!signature(o) || (!owned.empty() && !owned.contains(o))){
+            first=std::min(first,c.earliest==INT32_MAX?0:c.earliest);
+        }
+    }
+    if(first!=INT32_MAX){
+        status=fmt::format("Original or other-group hit at F{}. See Deaths. No edits.",first);return false;
+    }
+    return true;
+}
 } // namespace tf

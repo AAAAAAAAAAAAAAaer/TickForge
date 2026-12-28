@@ -33,6 +33,7 @@ void Session::onEnter() {
 }
 
 void Session::onExit() {
+    if(markers){markers->removeFromParent();markers=nullptr;}
     restoreDamage();
     if(current==this)current=nullptr;
     resetReduction();resume.clear();
@@ -110,6 +111,36 @@ void Session::preview(){
                 ghost->drawDot({r.x(),r.b-clearance()},.72f,col);
             }
         }
+    }
+}
+Physics physics(PlayerObject* p,LevelEditorLayer* l){
+    auto mode=p->m_isDart?"Wave":p->m_isShip?"Ship":p->m_isBall?"Ball":p->m_isBird?"UFO":
+        p->m_isRobot?"Robot":p->m_isSpider?"Spider":p->m_isSwing?"Swing":"Cube";
+    return {p->m_position.x,p->m_position.y,p->getRotation(),p->m_playerSpeed,p->m_vehicleSize,
+        p->m_platformerXVelocity,p->m_yVelocity,p->m_gravity,mode,p->m_isUpsideDown,
+        p->m_isOnGround,l->m_gameState.m_isDualMode,p->m_isSideways};
+}
+void Session::drawIncidents(){
+    if(markers){markers->removeFromParent();markers=nullptr;}
+    if(incidents.rows.empty() || !level->m_objectLayer || mode!=Mode::idle)return;
+    markers=CCDrawNode::create();if(!markers)return;
+    markers->setID("death-markers"_spr);level->m_objectLayer->addChild(markers,10001);
+    CCDrawNode* draw=markers;
+    size_t i=0;
+    for(auto& r:incidents.rows){
+        float x=r.state.x,y=r.state.y;
+        if(!std::isfinite(x) || !std::isfinite(y))continue;
+        if(i && i%400==0){
+            draw=CCDrawNode::create();if(!draw)break;
+            markers->addChild(draw);
+        }
+        ccColor4F color=r.generated?ccColor4F{1,.74f,.1f,1}:ccColor4F{1,.16f,.32f,1};
+        draw->drawDot({x,y},7.f,{.08f,.02f,.12f,.86f});
+        draw->drawSegment({x-4,y-4},{x+4,y+4},1.3f,color);
+        draw->drawSegment({x+4,y-4},{x-4,y+4},1.3f,color);
+        if(i<128)label(markers,fmt::format("P{} F{}  #{}",r.player+1,r.first,r.type),
+            x,y+12,.32f,r.generated?gold:coral,72);
+        ++i;
     }
 }
 } // namespace tf

@@ -1,41 +1,86 @@
 #pragma once
 #include "Forge.hpp"
+#include <span>
 
 namespace forge {
-// A checkpoint is the end of a complete editor update. Its next step
-// must precede the earliest difference, including the missing original press.
-struct Boundary {int tick,frame,cursor;};
+// A stored frame has consumed [0,cursor) events and [0,frame) editor updates.
+// A click in the middle of an update also needs its original native substeps.
+// Never invent a fractional render dt or re-enter GD halfway through its loop.
+struct Boundary {
+    int tick=-1,frame=0,cursor=0;
+    bool operator==(Boundary const&)const=default;
+};
+
 struct ResumePlan {
-    static constexpr int limit=768;
+    static constexpr unsigned limit=768, maxAnchors=4096;
     std::vector<Boundary> points;
+    std::vector<int> wanted;
     int stride=1,next=1;
+    size_t nextWanted=0;
+    unsigned capacity=limit;
     void reset(Tape const& tape,int rate){
-        points.clear();
+        points.clear();wanted.clear();nextWanted=0;capacity=limit;
         stride=std::max({1,rate/25,int((tape.steps.size()+limit-1)/limit)});
         next=stride;
     }
-    bool due(int tick)const{return tick>=next && points.size()<limit;}
+
+    // Resolve each changed command and each real input onto the recording's
+    // frame index. Several adjacent presses can share one immutable base and
+    // differ only by their deterministic tape/queue slice.
+    void schedule(Tape const& tape,std::span<const int> commands,unsigned maxPoints){
+        if(tape.frameEnds.empty() || tape.frameEnds.size()!=tape.frames.size() ||
+           !std::is_sorted(tape.frameEnds.begin(),tape.frameEnds.end()))return;
+        capacity=std::clamp(maxPoints,1u,maxAnchors);
+        auto const& ends=tape.frameEnds;
+        auto anchor=[&](int i){
+            if(i>=0 && i<int(tape.steps.size())-1 && (wanted.empty() || wanted.back()!=i))
+                wanted.push_back(i);
+        };
+        auto pos=ends.begin();
+        for(int tick:commands){
+            pos=std::lower_bound(pos,ends.end(),tick);
+            if(pos!=ends.begin())anchor(pos[-1]);
+            if(pos!=ends.end())anchor(*pos);
+        }
+        if(wanted.size()>capacity){
+            // Keep independent base frames distributed across the full run.
+            // Unstored deltas are reconstructed by replay from the last base.
+            for(unsigned i=0;i<capacity;++i)
+                wanted[i]=wanted[uint64_t(i)*wanted.size()/capacity];
+            wanted.resize(capacity);
+        }
+        points.reserve(wanted.size());
+    }
+    bool due(int tick)const{
+        if(points.size()>=capacity || (!points.empty() && tick<=points.back().tick))return false;
+        return wanted.empty()?tick>=next:nextWanted<wanted.size() && tick>=wanted[nextWanted];
+    }
     void add(Boundary b){
         points.push_back(b);next=b.tick+stride;
+        while(nextWanted<wanted.size() && wanted[nextWanted]<=b.tick)++nextWanted;
     }
     static int branch(Tape const& tape,Trial t){
-        return t.which<0?-1:std::min(tape.inputs[t.which].tick,t.at);
+        return t.which<0 || t.which>=int(tape.inputs.size()) || t.at<0 ||
+               t.at>=int(tape.steps.size()) ? -1 : std::min(tape.inputs[t.which].tick,t.at);
     }
     int pick(Tape const& tape,Trial t,auto const& actions)const{
-        return before(tape,branch(tape,t),actions);
+        return before(tape,branch(tape,t),actions,!wanted.empty());
     }
-    int before(Tape const& tape,int first,auto const& actions)const{
-        if(first<3 || points.empty())return -1;
-        // Re-simulate at least two ticks to validate the restored route.
-        auto it=std::upper_bound(points.begin(),points.end(),first-3,
+    int before(Tape const& tape,int first,auto const& actions,bool checkBranch=false)const{
+        // Legacy recordings without a frame index need two extra guard ticks.
+        int through=first-(checkBranch?1:3);
+        if(through<0 || first>=int(tape.steps.size()) || points.empty())return -1;
+        auto it=std::upper_bound(points.begin(),points.end(),through,
             [](int end,Boundary b){return end<b.tick;});
         if(it==points.begin())return -1;
         --it;
         int i=it->cursor;
-        if(i<0 || i>int(actions.size()) || i>int(tape.inputs.size()) ||
+        if(it->tick<0 || it->frame<=0 || (!tape.frameEnds.empty() &&
+           (size_t(it->frame)>tape.frameEnds.size() || tape.frameEnds[it->frame-1]!=it->tick)) ||
+           i<0 || i>int(actions.size()) || i>int(tape.inputs.size()) ||
            (i<int(actions.size()) && actions[i].tick<=it->tick) ||
-           (i && actions[i-1].tick>it->tick))return -1;
-        // shifted() only modifies one slot, and that slot starts later.
+           (i<int(tape.inputs.size()) && tape.inputs[i].tick<=it->tick) ||
+           (i && (actions[i-1].tick>it->tick || tape.inputs[i-1].tick>it->tick)))return -1;
         return int(it-points.begin());
     }
 };

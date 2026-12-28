@@ -42,6 +42,7 @@ void replay(Session& s,int period,int fault){
         int n=int(s.tape.steps.size());
         for(int i=0;i<n;++i){
             s.tick=i;s.seen=0;
+            if(s.refreshing)s.refreshed->tick(s.tape.steps[i].dt);
             while(s.cursor<int(s.actions.size()) && s.actions[s.cursor].tick==i)++s.cursor;
             float y=yAt(i,period);
             if(alt && i>=std::min(at,job.at))
@@ -126,12 +127,12 @@ void pruneTests(){
         assert(s.previewTrim() && !s.eligible.empty());
         s.resetReduction(); // cancel
         assert(s.reportReady && s.hasBaseline && s.windows==windows && s.batch==batch && s.stamp()==stamp);
-        assert(s.recheck() && s.readOnly && !s.original);
+        assert(s.recheck(false) && s.readOnly && !s.original);
         replay(s,820,0);
         assert(s.reportReady && s.hasBaseline && s.windows==windows && s.stamp()==stamp && s.ed.history.count()==1);
-        assert(s.recheck());replay(s,820,9);
+        assert(s.recheck(false));replay(s,820,9);
         assert(!s.reportReady && !s.hasBaseline && s.ed.history.count()==1 && s.stamp()==stamp);
-        assert(s.recheck());replay(s,820,0);
+        assert(s.recheck(false));replay(s,820,0);
         assert(s.reportReady && s.windows==windows);
         std::cout<<"Single Buff action. "<<initial<<" before checks. "<<s.status<<std::endl;
     }

@@ -27,6 +27,9 @@ bool Session::matchPhysics() {
         eclipse::config::getInternal<bool>("global.tpsbypass.toggle",false);
     previousRate=eclipse::config::getInternal<double>("global.tpsbypass",240.);
     previousBypass=eclipse::config::getInternal<bool>("global.tpsbypass.toggle",false);
+    // A redundant 240 TPS bypass starts a second frame accumulator.
+    // GD already supplies this rate when the bypass is off.
+    if(!previousBypass && importRate==240)return true;
     if(previousBypass && previousRate==importRate)return true;
     changingRate=true;
     eclipse::config::setInternal("global.tpsbypass",importRate);

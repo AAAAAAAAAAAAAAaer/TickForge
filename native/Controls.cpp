@@ -32,6 +32,57 @@ struct ReportRow {
     }
 };
 
+struct Deaths final : Window {
+    Session* owner=nullptr;
+    size_t index=0;
+    CCLabelBMFont *caption,*summary,*position,*motion,*flags;
+    Choice prev,next;
+    bool valid()const{return owner==current && owner && owner->mode==Mode::idle;}
+    void refresh(){
+        if(!valid() || owner->incidents.rows.empty()){onClose(nullptr);return;}
+        auto& rows=owner->incidents.rows;
+        index=std::min(index,rows.size()-1);
+        auto& r=rows[index];auto& p=r.state;
+        prev.enable(index>0);next.enable(index+1<rows.size());
+        fit(caption,fmt::format("Death {} / {}     P{}   F{}-{}",index+1,rows.size(),r.player+1,r.first,r.last),.79f,315,gold);
+        auto subject=r.uid<0?std::string("Unidentified solid or boundary"):
+            fmt::format("{}   Object {}   UID {}",r.generated?"Generated":"Original or other group",r.type,r.uid);
+        fit(summary,subject,.67f,334,r.generated?gold:coral);
+        fit(position,fmt::format("{}   X {:.4f}   Y {:.4f}   Angle {:.2f}",p.mode,p.x,p.y,p.angle),.64f,337,pale);
+        fit(motion,fmt::format("Vx {:.4f}   Vy {:.4f}   Gravity {:.4f}",p.vx,p.vy,p.gravity),.63f,337,pale);
+        fit(flags,fmt::format("{}   {}   {}   Speed {:.3f}   Size {:.2f}",p.dual?"Dual":"Solo",
+            p.flipped?"Inverted":"Normal",p.grounded?"Ground":"Air",p.speed,p.size),.62f,337,sky);
+    }
+    void turn(CCObject* sender){
+        if(!valid())return;
+        if(sender==prev.item && index)--index;
+        if(sender==next.item)++index;
+        refresh();
+    }
+    void remove(CCObject* sender){
+        if(!valid())return;
+        if(static_cast<CCNode*>(sender)->getTag()==1)owner->incidents.clear();
+        else owner->incidents.remove(index);
+        owner->drawIncidents();refresh();
+    }
+    bool setup(Session* s){
+        if(!initWindow(382,221))return false;
+        owner=s;setID("deaths-panel"_spr);
+        caption=label(m_mainLayer,"",191,197,.72f,gold,315);
+        band(191,127,352,106);
+        summary=label(m_mainLayer,"",191,165,.65f,coral,337);
+        position=label(m_mainLayer,"",191,140,.65f,pale,337);
+        motion=label(m_mainLayer,"",191,117,.65f,pale,337);
+        flags=label(m_mainLayer,"",191,93,.65f,sky,337);
+        label(m_mainLayer,"Removing markers leaves the level and check result unchanged.",191,59,.54f,muted,341);
+        prev=choice("prev-death"_spr,"<",37,28,41,25,menu_selector(Deaths::turn));
+        next=choice("next-death"_spr,">",345,28,41,25,menu_selector(Deaths::turn));
+        choice("remove-death"_spr,"Remove marker",126,28,117,25,menu_selector(Deaths::remove));
+        choice("clear-deaths"_spr,"Clear all",254,28,117,25,menu_selector(Deaths::remove),slate,coral).item->setTag(1);
+        refresh();return true;
+    }
+};
+
 struct Sheet final : Window {
     Session* s=nullptr;
     TextInput *group=nullptr,*rate=nullptr,*margin=nullptr;
@@ -138,9 +189,27 @@ struct Sheet final : Window {
         auto owner=s;
         onClose(nullptr);owner->startBuff();
     }
-    void check(CCObject*){
-        if(!save() || stale)return;
-        if(!s->recheck()){noteText(s->status,coral);return;}
+    void resetMargin(CCObject*){
+        if(!valid() || !margin)return;
+        margin->setString(fmt::format("{:.3f}",defaultMargin/1000.));
+        if(s->spikeMargin!=defaultMargin){
+            s->spikeMargin=defaultMargin;
+            Mod::get()->setSettingValue<double>("spike-margin",defaultMargin/1000.);
+            s->resume.clear();s->reportReady=s->hasBaseline=false;s->windows.clear();
+        }
+        noteText("Spike margin reset to 0.013 editor units.",aqua);
+    }
+    void deaths(CCObject*){
+        if(!valid())return;
+        if(s->incidents.rows.empty()){noteText("No death markers on this route.",aqua);return;}
+        auto popup=new Deaths;
+        if(!popup->setup(s)){delete popup;return;}
+        popup->autorelease();popup->show();
+    }
+    void check(CCObject* sender){
+        bool repair=static_cast<CCNode*>(sender)->getID()=="recheck"_spr;
+        if(!save(repair))return;
+        if(!s->recheck(repair)){noteText(s->status,coral);return;}
         onClose(nullptr);
     }
     void trim(CCObject*){
@@ -160,15 +229,11 @@ struct Sheet final : Window {
             },true,false);
     }
     void help(CCObject*){
-        auto guide=s->hasEdits()?
-            "<cy>1F</c> means the recorded route survived and adjacent ticks failed. A press must also fail when skipped. "
-            "F counts physics steps from zero. Swift groups presses on one button in a step.\n\n"
-            "Early, Late and Skip show what survived. Off grid means an exact shift was unavailable. "
-            "Recheck runs without editing.":
-            "Use a <cy>copy</c> of your level. Record a playtest and press Stop, or import an Eclipse replay. "
-            "Spike margin sets the minimum gap from your hitbox in editor units. Lower it for tighter timing.\n\n"
-            "Buff adds hidden spikes on a free layer. Select an existing corridor group to repair it. "
-            "It can move or remove hazards. Stop keeps edits. Use Undo for each change.";
+        auto guide="Import <cy>Echo (.echo, .echo.json)</c>, <cy>Silicate (.slc)</c> or <cy>Eclipse (.gdr2)</c>. "
+            "Spike margin sets the gap from the recorded hitbox. Reset restores 0.013 units.\n\n"
+            "Check scans without edits. Buff adds spikes. Recheck can adjust hidden spikes in the selected group. "
+            "Use a dedicated group on a copy. Stop keeps edits. Undo reverses changes. "
+            "1F means both adjacent shifts and a skipped press failed.";
         FLAlertLayer::create(nullptr,"TickForge",guide,"OK",nullptr,368.f)->show();
     }
     void showOther(CCObject*);
@@ -190,28 +255,30 @@ struct Sheet final : Window {
         else label(m_mainLayer,"In use",79,129,.56f,muted,84);
         auto matchButton=choice("match"_spr,"Match",209,129,103,19,menu_selector(Sheet::match),slate,aqua,.58f);
         matchButton.enable(s->rate>0 && !stale);
-        choice("apply"_spr,"Apply settings",339,129,103,19,menu_selector(Sheet::apply),slate,aqua,.58f);
+        choice("reset-margin"_spr,"Reset",310,129,51,19,menu_selector(Sheet::resetMargin),slate,gold,.57f);
+        choice("apply"_spr,"Apply",367,129,51,19,menu_selector(Sheet::apply),slate,aqua,.58f);
         band(209,87,385,47);
         modes[0]=choice("presses"_spr,"Presses",84,96,120,21,menu_selector(Sheet::selectScope));
         modes[1]=choice("both"_spr,"Presses + releases",209,96,120,21,menu_selector(Sheet::selectScope));
         modes[2]=choice("route"_spr,"Route only",334,96,120,21,menu_selector(Sheet::selectScope));
         scopeHint=label(m_mainLayer,"",209,74,.54f,pale,360);
         updateScope();
-        auto guide=empty?"Record to measure TPS. The target sets the test interval.":
-            edited?"Recheck tests the current level without moving or adding spikes.":
-            s->contacts.empty()?"Buff adds hidden spikes. Use a copy. Undo removes the batch.":
-            "Buff can move or remove existing hazards. Use a copy of the level.";
-        label(m_mainLayer,stale?"Record again or import a replay to use this level.":guide,209,53,.54f,gold,382);
-        if(empty || stale){
+        auto guide=empty?"Import Echo (.echo), Silicate (.slc) or Eclipse (.gdr2).":
+            stale?"Level changed. Check scans the new route. Recheck can repair spikes.":
+            "Check scans only. Recheck can move spikes in the selected group.";
+        label(m_mainLayer,guide,209,53,.53f,gold,382);
+        if(empty){
             action("record"_spr,"Record",117,28,161,menu_selector(Sheet::capture));
             action("import"_spr,"Import macro",298,28,169,menu_selector(Sheet::pick),false);
         }else{
-            if(edited)choice("report"_spr,"Results",59,28,84,26,menu_selector(Sheet::showOther));
-            else choice("record"_spr,"Record",59,28,84,26,menu_selector(Sheet::capture));
-            choice("import"_spr,"Import",148,28,79,26,menu_selector(Sheet::pick));
-            choice("trim"_spr,"Trim",234,28,77,26,menu_selector(Sheet::trim),slate,gold);
-            if(edited)action("recheck"_spr,"Recheck",341,28,118,menu_selector(Sheet::check));
-            else action("build"_spr,"Buff",341,28,118,menu_selector(Sheet::build));
+            if(edited || s->reportReady)choice("report"_spr,"Results",46,28,58,25,menu_selector(Sheet::showOther));
+            else choice("record"_spr,"Record",46,28,58,25,menu_selector(Sheet::capture));
+            choice("import"_spr,"Import",109,28,58,25,menu_selector(Sheet::pick));
+            choice("trim"_spr,"Trim",165,28,45,25,menu_selector(Sheet::trim),slate,gold).enable(!stale);
+            choice("check"_spr,"Check",221,28,57,25,menu_selector(Sheet::check),slate,aqua);
+            choice("recheck"_spr,"Recheck",289,28,68,25,menu_selector(Sheet::check),slate,gold);
+            if(!edited)choice("build"_spr,"Buff",365,28,70,25,menu_selector(Sheet::build),aqua,ink).enable(!stale);
+            else choice("record"_spr,"Record",365,28,70,25,menu_selector(Sheet::capture));
         }
     }
     void updateRows(){
@@ -240,7 +307,9 @@ struct Sheet final : Window {
     }
     void setupResults(){
         auto layer=s->hazardLayer?fmt::format("   /   Layer {}",s->hazardLayer):std::string{};
-        label(m_mainLayer,fmt::format("Group {}{}   /   {} TPS   /   1F = {:.6f} ms",s->group,layer,s->tps,1000.0/s->tps),
+        auto details=fmt::format("Group {}{}   /   {} TPS   /   1F = {:.6f} ms",s->group,layer,s->tps,1000.0/s->tps);
+        if(s->checks.size()>3 && s->reportReady)details=fmt::format("Group {}   /   {} TPS   /   {} resumes   /   {} ticks saved",s->group,s->tps,s->lastResumes,s->lastReused);
+        label(m_mainLayer,details,
             173,190,.56f,muted,306);
         auto copy=choice("copy-report"_spr,"Copy CSV",365,190,72,21,menu_selector(Sheet::copyReport),slate,aqua,.56f);
         copy.enable(!stale && s->reportReady && !s->checks.empty());
@@ -255,7 +324,7 @@ struct Sheet final : Window {
                 rows[i]={cell(x[0]),cell(x[1]),cell(x[2]),cell(x[3])};
             }
             if(s->checks.size()<=3){
-                label(m_mainLayer,"1F means both shifts failed. A press also had to fail when skipped.",
+                label(m_mainLayer,fmt::format("{} resumes  /  {} ticks saved  /  {} fallbacks",s->lastResumes,s->lastReused,s->lastFallbacks),
                     209,86,.52f,muted,362);
             }
             subtitle=label(m_mainLayer,"",58,58,.56f,sky,82);
@@ -273,19 +342,18 @@ struct Sheet final : Window {
             auto headline=s->reportReady?"Route verified":"No verified result";
             auto info=s->reportReady?
                 (s->routeOnly?"Timing tests were off. Use Options to check presses.":"No inputs were selected for timing checks."):
-                (stale?"Capture another route after editing the level.":"Use Recheck to test the edits without changing the level.");
+                (stale?"Run Check to measure the edited route.":"Use Check to scan without editing the level.");
             label(m_mainLayer,headline,209,149,.49f,s->reportReady?aqua:gold,346,"bigFont.fnt");
             label(m_mainLayer,info,209,124,.61f,pale,354);
             label(m_mainLayer,fmt::format("{} ticks   /   {:.3f} seconds   /   {}",s->tape.steps.size(),
                 s->tape.clock,pressCount(s->tape.presses())),209,100,.59f,muted,353);
             label(m_mainLayer,"Use Undo in the editor to reverse changes.",209,58,.52f,muted,360);
         }
-        choice("record"_spr,"New route",59,28,85,26,menu_selector(Sheet::capture));
-        choice("import"_spr,"Import",147,28,77,26,menu_selector(Sheet::pick));
-        auto settings=choice("options"_spr,"Options",235,28,83,26,menu_selector(Sheet::showOther));
-        settings.enable(!stale);
-        if(!stale)action("recheck"_spr,"Recheck",342,28,117,menu_selector(Sheet::check));
-        else label(m_mainLayer,"Level changed",342,28,.55f,coral,108);
+        choice("record"_spr,"New route",54,28,75,26,menu_selector(Sheet::capture));
+        choice("import"_spr,"Import",130,28,67,26,menu_selector(Sheet::pick));
+        choice("options"_spr,"Options",204,28,70,26,menu_selector(Sheet::showOther));
+        choice("check"_spr,"Check",276,28,64,26,menu_selector(Sheet::check),slate,aqua);
+        choice("recheck"_spr,"Recheck",357,28,88,26,menu_selector(Sheet::check),aqua,ink);
     }
     bool setup(Session* owner,bool options=false){
         if(!initWindow(418,278))return false;
@@ -294,21 +362,22 @@ struct Sheet final : Window {
         stale=!s->tape.steps.empty() && snapshot && snapshot!=s->stamp();
         if(stale){
             s->reportReady=s->hasBaseline=false;s->windows.clear();
-            s->status="Level changed. Record a fresh route to verify timing.";
+            s->status="Level changed. Run Check to refresh the route.";
         }
         setID("control-panel"_spr);
         label(m_mainLayer,"TickForge",26,254,.64f,gold,135,"bigFont.fnt",0);
-        label(m_mainLayer,"v1.9.1",159,254,.54f,muted,49);
+        label(m_mainLayer,"2.0.0-beta.1",166,254,.49f,muted,73);
         auto phase=stale?"Level changed":options?"Options":s->reportReady?"Verified":
             s->hasEdits()?"Needs check":s->tape.steps.empty()?"Capture":"Route ready";
         auto tint=stale?coral:!options && s->reportReady?aqua:sky;
-        label(m_mainLayer,phase,355,254,.38f,tint,153,"bigFont.fnt",1);
+        if(s->incidents.rows.empty())label(m_mainLayer,phase,355,254,.38f,tint,146,"bigFont.fnt",1);
+        else choice("deaths"_spr,fmt::format("Deaths ({})",s->incidents.rows.size()),291,254,125,23,menu_selector(Sheet::deaths),slate,coral);
         choice("help"_spr,"?",386,254,30,23,menu_selector(Sheet::help),slate,aqua,.78f);
         band(209,219,385,33);
         note=label(m_mainLayer,"",209,219,.6f,pale,365);
         note->setID("status"_spr);
         noteText(s->status,stale?coral:s->reportReady?aqua:pale);
-        if(s->hasEdits() && !options)setupResults();
+        if((s->hasEdits() || s->reportReady) && !options)setupResults();
         else setupFields();
         return true;
     }

@@ -39,7 +39,18 @@ void transactions(){
         if(fault==8)s.contacts[a].uid=-6;
         s.builtStamp=s.recordStamp=s.stamp();
         auto capture=s.ed.getLevelString();
-        assert(s.prime() && !s.repairOnly);
+        // Reject hand-placed obstacles before a paste or correction.
+        assert(!s.prime() && !s.ed.history.count());
+        // Exercise the transaction separately using two owned contacts.
+        for(auto* o:{a,b}){
+            o->m_isHide=o->m_hasNoGlow=o->m_isDontFade=o->m_isDontEnter=true;
+            o->group=s.group;
+        }
+        s.builtStamp=s.recordStamp=s.stamp();
+        capture=s.ed.getLevelString();
+        s.scanned=true;
+        s.original=std::make_unique<Guard>();
+        assert(s.original->protect(s.tape));
         assert(s.ed.getLevelString()==capture && !s.ed.history.count());
         bool ok=s.build();
         UndoObject::rejectUndo=false;
@@ -50,7 +61,7 @@ void transactions(){
             assert(a->present && b->present && s.ed.getLevelString()==capture);
             if(fault==4){
                 s.ed.rejectMoveNumber=-1;
-                assert(s.prime() && s.build() && s.moved==2);
+                assert(s.prime() && s.repairOnly && s.moved==2);
             }
         }else{
             assert(s.ed.history.count()==2 && s.moved==2 && s.placed>0);
@@ -81,8 +92,8 @@ void interruption(){
     config::bypass=false;config::rate=360;config::noclip=true;
     {
         Session s;route(s);
-        s.importRate=240;s.startTiming();s.begin();
-        assert(s.running && config::bypass && config::rate==240 && !config::noclip);
+        s.importRate=480;s.startTiming();s.begin();
+        assert(s.running && config::bypass && config::rate==480 && !config::noclip);
         s.ed.m_playbackMode=PlaybackMode::Not;
         s.manualStop();
         assert(s.mode==Mode::idle && !s.reportReady && !s.running && !s.pending);
@@ -111,8 +122,8 @@ void interruption(){
     }
 
     {
-        Session s;route(s);s.importRate=240;s.startTiming();s.begin();
-        assert(config::bypass && config::rate==240);
+        Session s;route(s);s.importRate=480;s.startTiming();s.begin();
+        assert(config::bypass && config::rate==480);
         config::rate=360; // External change between trials.
         assert(!s.matchPhysics());
         s.finish("Physics changed");
@@ -122,6 +133,24 @@ void interruption(){
     std::cout<<"Stop, pause, failed playtest, unavailable API, destructor and import cancellation restore settings.\n";
 }
 void invalidData(){
+    for(double hz:{6000.,50000.}){
+        Session f;route(f);f.importRate=hz;
+        f.tape.frames={float(80.45/hz),float(79.55/hz)};
+        f.tape.frameEnds={79,159};f.tick=-1;
+        assert(f.replayFrame()==float(80/hz));
+        // If a bypass returned a tick fewer than requested, target the
+        // recorded end of the second frame rather than adding a fixed delta.
+        f.tick=78;
+        assert(f.replayFrame()==float(81/hz));
+        f.tick=159;assert(f.exhausted());
+        f.onCommand(float(1/hz));assert(!f.failure.empty());
+    }
+    {
+        Session f;route(f);obstacle(f,25);f.mode=Mode::test;
+        f.readOnly=true;f.stage=Session::Stage::diagnose;
+        f.failRun("Check detected a contact");
+        assert(f.contacts.size()==1 && !f.prime());
+    }
     for(float bad:{NAN,INFINITY,-1.f}){
         Session s;s.mode=Mode::record;s.saveFrame(bad);assert(s.invalid);
         Session t;t.mode=Mode::record;t.onCommand(bad);assert(t.invalid);

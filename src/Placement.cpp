@@ -174,6 +174,7 @@ bool Session::place(std::vector<Spot> const& points,std::vector<Spot> const* dim
             return false;
         }
     }
+    resume.clear();
     level->addToUndoList(undo,false);
     batch=undo;
     level->m_groupsChanged=true;
@@ -227,6 +228,7 @@ bool Session::tighten() {
     if(!original->safe(r,clearance())){
         level->removeObject(o,true);return false;
     }
+    resume.clear();
     batch->m_objects->addObject(o);
     ++placed;++extra;
     level->m_groupsChanged=true;
@@ -244,6 +246,7 @@ void Session::discardMiss() {
     auto o=static_cast<GameObject*>(batch->m_objects->lastObject());
     if(!signature(o))return;
     level->removeObject(o,true);
+    resume.clear();
     batch->m_objects->removeLastObject();
     --placed;--extra;level->m_groupsChanged=true;
     builtStamp=stamp();ui->updateButtons();ui->updateObjectInfoLabel();

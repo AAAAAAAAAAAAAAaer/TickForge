@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0-beta.1
+
+- Add Echo and Silicate alongside Eclipse in the replay library. Show supported file types in Geode and the editor.
+- Add Spike margin with a Reset button for the 0.013 default. Spike spacing controls neighboring spikes separately.
+- Reuse safe editor checkpoints for Buff timing trials. Report restored trials, skipped steps and full replay fallbacks.
+- Make Check read-only and let Recheck correct matching corridor spikes in the selected group. Require a full run with damage enabled for verification.
+- Add removable death markers and a contact list for both players.
+- Package the TickForge logo and credit flawed.
+
 ## 1.9.1
 
 - Prevent timing results when a completed physics step has no primary-player collision sample.

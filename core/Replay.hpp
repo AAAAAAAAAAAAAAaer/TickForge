@@ -6,7 +6,7 @@ namespace forge {
 struct ReplayBudget {
     int ms,frames;
 };
-constexpr ReplayBudget standard{6,24}, focused{36,1024}, quiet{60,2048}, repeated{80,4096};
+constexpr ReplayBudget standard{6,24}, focused{9,1024}, quiet{12,2048}, repeated{15,4096};
 
 // Pacing uses recorded simulation time, including variable-length steps.
 // Repeated lead-ins still verify both hitboxes and the player mask every tick.

@@ -47,6 +47,7 @@ struct GameObject {
     short m_editorLayer=0,m_editorLayer2=0;
     int m_objectID=8,group=0,m_groupCount=1,m_linkedGroup=0;
     float m_startRotationX=0,m_startRotationY=0,m_customScaleX=.25f,m_customScaleY=.25f;
+    GameObject* m_collidedObject=nullptr;
     bool m_isDecoration=false,m_isNoTouch=false,m_isHide=false,m_hasNoGlow=false;
     bool m_isDontFade=false,m_isDontEnter=false,m_boxOffsetCalculated=true;
     bool dirty=false,present=true,wide=false,m_shouldUseOuterOb=false,m_slopeIsHazard=false;
@@ -96,6 +97,7 @@ struct UndoObject {
 struct PlayerButtonCommand {double m_timestamp;};
 struct Editor {
     bool m_isPaused=false,m_uiHidden=false,m_clickBetweenSteps=false,canPlay=true;
+    uint64_t m_randomSeed{},m_replayRandSeed{};
     PlayerObject one,two,*m_player1=&one;
     struct Settings {bool m_twoPlayerMode=false;} settings,*m_levelSettings=&settings;
     struct GameState {bool m_isDualMode=false;unsigned m_currentProgress=0;} m_gameState;
