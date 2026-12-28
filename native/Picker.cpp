@@ -69,7 +69,7 @@ struct MacroPicker final : Window {
             library.filter(value);page=0;refresh();
         });
         for(int i=0;i<5;++i){
-            rows[i]=choice("luke.tickforge/file-"+std::to_string(i),"",209,187-i*32.f,382,28,
+            rows[i]=choice("tickforge.tickforge/file-"+std::to_string(i),"",209,187-i*32.f,382,28,
                 menu_selector(MacroPicker::loadMacro),i%2?slate:ink);
             rows[i].item->setTag(i);
             rows[i].title->setAnchorPoint({0,.5f});rows[i].title->setPositionX(13);

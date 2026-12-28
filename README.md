@@ -66,7 +66,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-The packaging target does not install automatically. To install manually, quit Geometry Dash, back up your existing package, then put `luke.tickforge.geode` in the game's `Contents/geode/mods` folder. Keep only one copy with that mod ID. Replacing the package leaves mod settings and levels in place.
+The packaging target does not install automatically. To install manually, quit Geometry Dash, back up your existing package, then put `tickforge.tickforge.geode` in the game's `Contents/geode/mods` folder. Remove any older TickForge package first; the project-only mod ID uses separate settings. Your Geometry Dash levels are unaffected.
 
 ## Standalone checks
 

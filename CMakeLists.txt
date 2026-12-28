@@ -42,6 +42,6 @@ set_target_properties(TickForge PROPERTIES
 add_subdirectory("$ENV{GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode")
 setup_geode_mod(TickForge DONT_INSTALL)
 add_custom_command(TARGET TickForge POST_BUILD
-    COMMAND /usr/bin/codesign --force --sign - --identifier luke.tickforge "$<TARGET_FILE:TickForge>"
+    COMMAND /usr/bin/codesign --force --sign - --identifier tickforge.tickforge "$<TARGET_FILE:TickForge>"
     COMMAND /usr/bin/codesign --verify --all-architectures --strict "$<TARGET_FILE:TickForge>"
     VERBATIM)

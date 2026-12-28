@@ -3,10 +3,10 @@
     "gd": {
         "mac": "2.2091"
     },
-    "id": "luke.tickforge",
+    "id": "tickforge.tickforge",
     "name": "TickForge",
     "version": "v1.9.1",
-    "developer": "Luke",
+    "developer": "TickForge",
     "description": "Correct hazard collisions, keep spikes clear of solids and verify the full recording with damage on. Includes Eclipse GDR2 import and one-frame checks.",
     "settings": {
         "turbo": {

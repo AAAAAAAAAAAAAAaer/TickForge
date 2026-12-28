@@ -10,5 +10,6 @@
 - Clarify empty timing results and report pagination.
 - Add regression coverage for missing collision samples, temporary physics changes, dual-player tape trimming, and stale report export.
 - Store the complete, buildable source in the repository instead of relying exclusively on an archive.
+- Use project-only author branding and mod identifiers throughout the source and package.
 
-This maintenance release preserves the existing mod ID, saved settings, corridor geometry, and timing-test workflow. Earlier versions remain available in Git history.
+The maintenance release preserves corridor geometry and the timing-test workflow. Project-only branding uses a new mod ID; users upgrading from an older package should remove that copy first and reconfigure their settings as needed. Earlier versions remain available in Git history.
