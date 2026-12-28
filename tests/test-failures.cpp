@@ -132,6 +132,35 @@ void interruption(){
     Loader::get()->loaded=false;
     std::cout<<"Stop, pause, failed playtest, unavailable API, destructor and import cancellation restore settings.\n";
 }
+// Model a fixed-rate accumulator with a different initial remainder on
+// every trial. Real editor callbacks are validated separately in the game.
+void bypassFrames(){
+    for(double hz:{6000.,50000.}){
+        Session s;s.importRate=hz;
+        for(int i=0;i<int(hz);++i)s.tape.tick(float(1/hz));
+        double capture=.74;
+        int end=-1;
+        for(int i=0;i<60;++i){
+            float delta=float((1.+.02*((i%3)-1))/60.);
+            s.tape.frames.push_back(delta);
+            capture+=delta*hz;
+            end+=int(capture);capture-=int(capture);
+            s.tape.frameEnds.push_back(end);
+        }
+        assert(end==int(hz)-1);
+        for(int trial=1;trial<100;++trial){
+            double remainder=trial/100.;
+            s.frame=0;s.tick=-1;
+            for(int i=0;i<60;++i){
+                remainder+=s.replayFrame()*hz;
+                int n=int(remainder);
+                remainder-=n;s.tick+=n;
+                assert(s.tick==s.tape.frameEnds[i]);
+            }
+            assert(s.exhausted());
+        }
+    }
+}
 void invalidData(){
     for(double hz:{6000.,50000.}){
         Session f;route(f);f.importRate=hz;
@@ -194,5 +223,6 @@ void invalidData(){
 int main(){
     sim::transactions();
     sim::interruption();
+    sim::bypassFrames();
     sim::invalidData();
 }
