@@ -1,0 +1,40 @@
+name: TickForge Windows preview
+on:
+  push:
+    branches: [publish-win64-1.9.1]
+permissions: {}
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: AAAAAAAAAAAAAAaer/TickForge
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download tested package
+        run: |
+          set -eu
+          test "$(gh run view 52234374034 --json headSha,conclusion --jq '.headSha + ":" + .conclusion')" = 'a370c1e7729f8a9b0ae413f058528a94085e5cc5:success'
+          gh run download 52234374034 -n TickForge-Windows-x64
+      - name: Validate PE format and manifest
+        shell: python
+        run: |
+          import json, zipfile, struct
+          with zipfile.ZipFile('tickforge.tickforge.geode') as z:
+              assert z.testzip() is None
+              m = json.loads(z.read('mod.json'))
+              assert m['id'] == 'tickforge.tickforge' and m['version'] == 'v1.9.1'
+              assert m['gd']['win'] == '2.2091'
+              dll = z.read('tickforge.tickforge.dll')
+              pe = struct.unpack_from('<I', dll, 60)[0]
+              assert dll[:2] == b'MZ' and dll[pe:pe+4] == b'PE\0\0'
+              assert struct.unpack_from('<H',dll,pe+4)[0] == 0x8664
+              assert struct.unpack_from('<H',dll,pe+22)[0] & 0x2000
+      - name: Publish Windows preview
+        run: |
+          gh release create v1.9.1-win64.1 tickforge.tickforge.geode --prerelease \
+            --target a370c1e7729f8a9b0ae413f058528a94085e5cc5 --title 'TickForge 1.9.1 • Windows x64 preview' \
+            --notes 'For Geometry Dash 2.2091 with Geode 6.1.0 on Windows x64. Download tickforge.tickforge.geode from Assets. Close the game, remove any older TickForge package and place the new file in Geometry Dash/geode/mods. The Windows build and standalone tests passed. In-game behavior is unverified, so start with a duplicate level. Report issues with your game, Geode and Windows versions, TPS and reproduction steps.'
+          gh release view v1.9.1-win64.1 --json assets,url,isPrerelease --jq '.url, .isPrerelease, .assets[].url'
