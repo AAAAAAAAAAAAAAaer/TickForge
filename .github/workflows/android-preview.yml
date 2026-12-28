@@ -1,0 +1,37 @@
+name: Publish TickForge Android preview
+on:
+  push:
+    branches: [publish-android-1.9.1]
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: AAAAAAAAAAAAAAaer/TickForge
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify successful build and tests
+        run: |
+          set -eu
+          test "$(gh run view 52250944101 --json headSha,conclusion --jq '.headSha + ":" + .conclusion')" = '54fd4f1194046c67fd63e27b82c1cf4d61d9fc6a:success'
+          gh run download 52250944101 -n TickForge-Android
+          unzip -t tickforge.tickforge.geode
+          unzip -p tickforge.tickforge.geode mod.json | jq -e '.id=="tickforge.tickforge" and .version=="v1.9.1" and .gd.android=="2.2091"'
+          for bits in 32 64; do
+            unzip -p tickforge.tickforge.geode "tickforge.tickforge.android$bits.so" > "android$bits.so"
+            readelf -h "android$bits.so"
+            readelf --dyn-syms -W "android$bits.so" | grep -E 'GLOBAL +DEFAULT +[0-9]+ +(_Z17geodeImplicitEntryv|geodeImplicitEntry)$'
+          done
+      - name: Publish Android preview
+        run: |
+          gh release create v1.9.1-android.1 tickforge.tickforge.geode --prerelease \
+            --target 54fd4f1194046c67fd63e27b82c1cf4d61d9fc6a --title 'TickForge 1.9.1 • Android ARM preview' \
+            --notes 'For Geometry Dash 2.2091 with Geode 6.1.0 on Android. Download tickforge.tickforge.geode under Assets. The same package includes ARM64 and ARMv7. Install it as a Geode mod. Remove any older TickForge package before installing, restart the game and check your Geode mod list. Android in-game behavior is unverified. Use a duplicate level and test a short recording before running Buff. Please include your device, Android version, Geode version and TPS when reporting issues.'
+          gh release view v1.9.1-android.1 --json assets,url,isPrerelease --jq '.url, .isPrerelease, .assets[].url'
+          mkdir published
+          gh release download v1.9.1-android.1 -p tickforge.tickforge.geode -D published
+          cmp tickforge.tickforge.geode published/tickforge.tickforge.geode
+          sha256sum published/tickforge.tickforge.geode
