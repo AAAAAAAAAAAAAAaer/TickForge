@@ -101,7 +101,7 @@ struct Reduction {
     bool suppress(unsigned k)const{
         return pass==Pass::scan || (pass==Pass::verify && !cover.keep.at(k));
     }
-    void observe(int i,int tick,int tps,Box player,Shape shape,Guard const* route){
+    void observe(int i,int tick,int tps,Box player,Shape shape,Guard const* route,float minimum=.012f){
         if(pass!=Pass::scan || !player.valid())return;
         if(existing){
             if(required[i])index.sample(player,i,cover.hits[i]);
@@ -111,7 +111,7 @@ struct Reduction {
         // locations only. The verify pass runs the actual editor with spikes.
         if(!route || samples[i].size()>=40 || tick-lastSample[i]<std::max(1,tps/400))return;
         lastSample[i]=tick;
-        if(auto p=separatingGate(*route,shape,player,.012f)){
+        if(auto p=separatingGate(*route,shape,player,minimum)){
             samples[i].push_back(player);
             if(samples[i].size()<=12){
                 options.push_back(*p);

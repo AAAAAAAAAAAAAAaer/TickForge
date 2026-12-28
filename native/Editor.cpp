@@ -10,6 +10,8 @@ Session* Session::make(EditorUI* ui,LevelEditorLayer* layer) {
     s->autorelease();s->ui=ui;s->level=layer;
     s->setID("session"_spr);
     s->tps=std::clamp(Mod::get()->getSavedValue<int>("tps",240),1,maxTPS);
+    s->spikeMargin=marginFromSetting(Mod::get()->getSettingValue<double>("spike-margin"));
+    s->spikeSpacing=int(Mod::get()->getSettingValue<int64_t>("spike-spacing"));
     s->releases=Mod::get()->getSavedValue<bool>("releases",false);
     s->routeOnly=Mod::get()->getSavedValue<bool>("route-only",false);
     auto size=CCDirector::get()->getWinSize();
@@ -46,6 +48,13 @@ int Session::freeID() {auto group=level->getNextFreeGroupID({});
 
 void Session::onOpen(CCObject*) {
     if(current!=this || openDelay || mode!=Mode::idle || level->m_playbackMode!=PlaybackMode::Not || ui->m_isPaused)return;
+    auto distance=marginFromSetting(Mod::get()->getSettingValue<double>("spike-margin"));
+    int spacing=int(Mod::get()->getSettingValue<int64_t>("spike-spacing"));
+    if(distance!=spikeMargin || spacing!=spikeSpacing){
+        spikeMargin=distance;spikeSpacing=spacing;
+        resume.clear();reportReady=hasBaseline=false;windows.clear();
+        status="Spike settings changed. Check the route again.";
+    }
     if(!recordCount && !placed)group=freeID();
     openDelay=0;panel(this);
 }
@@ -97,8 +106,8 @@ void Session::preview(){
             ccColor4F col=p?ccColor4F{1,.68f,.2f,alpha}:ccColor4F{.18f,1,.83f,alpha};
             if(i==n-1)ghost->drawRect({r.l,r.b},{r.r,r.t},{0,0,0,0},.48f,col);
             else {
-                ghost->drawDot({r.x(),r.t+clearance},.72f,col);
-                ghost->drawDot({r.x(),r.b-clearance},.72f,col);
+                ghost->drawDot({r.x(),r.t+clearance()},.72f,col);
+                ghost->drawDot({r.x(),r.b-clearance()},.72f,col);
             }
         }
     }

@@ -130,10 +130,10 @@ void Session::findBuried(Guard& route) {
     bool old=false;
     for(unsigned i=0;all && i<all->count();++i){
         auto o=static_cast<GameObject*>(all->objectAtIndex(i));
-        if(!signature(o))continue;
+        if(o==level->m_player1 || o==level->m_player2 || !signature(o))continue;
         auto b=rect(o);
         if(!b.valid() || (!contacts.contains(o) && route.safe(b,36.f)))continue;
-        if(!solidIndex.safe(b,fineGap)){
+        if(!solidIndex.safe(b,fineGap) || !route.safe(b,clearance())){
             auto& c=contacts[o];c.solid=true;
             if(c.earliest==INT32_MAX)c.hazard=b;
             c.uid=o->m_uniqueID;c.type=o->m_objectID;
@@ -201,7 +201,7 @@ bool Session::correctContacts(Guard const& route) {
             extraBoxes.sealDense();
         }
         // Escalate only on a repeated native hit, including sub-ULP rounding.
-        float pad=std::ldexp(fineGap,std::min(tries*2u,16u));
+        float pad=clearance()+(std::ldexp(fineGap,std::min(tries*2u,16u))-fineGap);
         auto answer=closestClear(from,b,route,&extraBoxes,pad);
         // Never treat time or search exhaustion as proof that deletion is
         // necessary. A repeated live contact gets a fresh measured constraint.
@@ -214,7 +214,7 @@ bool Session::correctContacts(Guard const& route) {
         if(answer.result==Correction::impossible){
             // Failure with enlarged clearance does not prove that the base
             // milligrid has no valid position.
-            if(pad>fineGap){
+            if(tries){
                 status="No position at the wider clearance. Hazard kept.";return false;
             }
             if(!owned.contains(o))oldDeletes->addObject(o);
@@ -241,13 +241,13 @@ bool Session::correctContacts(Guard const& route) {
         ++done;
         bool ok=reposition(o,change.to);
         auto b=rect(o);
-        if(!ok || !route.safe(b,fineGap) || !constraints[o->m_uniqueID].safe(b,fineGap)){
+        if(!ok || !route.safe(b,clearance()) || !constraints[o->m_uniqueID].safe(b,clearance())){
             // The editor may round the anchor or include a live box offset.
             // Re-solve from the readback before giving up on this transaction.
             if(ok && b.valid()){
-                auto next=closestClear(change.to,b,route,&constraints[o->m_uniqueID],std::max(.001f,change.pad));
+                auto next=closestClear(change.to,b,route,&constraints[o->m_uniqueID],change.pad+.001f);
                 ok=next.result==Correction::found && reposition(o,next.position) &&
-                   route.safe(rect(o),fineGap) && constraints[o->m_uniqueID].safe(rect(o),fineGap);
+                   route.safe(rect(o),clearance()) && constraints[o->m_uniqueID].safe(rect(o),clearance());
             }else ok=false;
             if(!ok){
                 bool restored=true;

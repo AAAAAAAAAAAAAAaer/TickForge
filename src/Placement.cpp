@@ -117,7 +117,7 @@ bool Session::build() {
     guard.solids=&solidIndex;
     auto shape=measure();
     if(!shape){ui->updateButtons();return false;}
-    Plan plan(*shape,tps,.013f);
+    Plan plan(*shape,tps,clearance(),spikeSpacing);
     plan.corridor(guard,tape);
     if(plan.overflow){status="Over 75,000 objects. Record a shorter section.";return false;}
     if(plan.points.empty()){status="No safe positions around this path.";return false;}
@@ -148,7 +148,7 @@ bool Session::place(std::vector<Spot> const& points,std::vector<Spot> const* dim
             removeBatch(a);ui->updateButtons();return false;
         }
         // Only keep the actual editor hitbox if it clears the entire tape.
-        if(!original->safe(r,.004f)){
+        if(!original->safe(r,clearance())){
             level->removeObject(o,true);
             ++skipped;continue;
         }
@@ -196,7 +196,7 @@ void Session::findGates() {
     alternatives.clear();
     if(!original)return;
     auto add=[&](Box box,bool precision){
-        auto spot=precision?fineGate(*original,shape,box):separatingGate(*original,shape,box,.012f);
+        auto spot=precision?fineGate(*original,shape,box,clearance()):separatingGate(*original,shape,box,clearance());
         if(!spot)return;
         for(auto old:alternatives)if(old.x==spot->x && old.y==spot->y)return;
         alternatives.push_back(*spot);
@@ -224,7 +224,7 @@ bool Session::tighten() {
     Box r;
     auto o=spike(*suggestion,r);
     if(!o)return false;
-    if(!original->safe(r,fineGap)){
+    if(!original->safe(r,clearance())){
         level->removeObject(o,true);return false;
     }
     batch->m_objects->addObject(o);

@@ -34,7 +34,7 @@ struct ReportRow {
 
 struct Sheet final : Window {
     Session* s=nullptr;
-    TextInput *group=nullptr,*rate=nullptr;
+    TextInput *group=nullptr,*rate=nullptr,*margin=nullptr;
     CCLabelBMFont *note=nullptr,*scopeHint=nullptr,*counter=nullptr,*subtitle=nullptr;
     std::array<ReportRow,pageSize> rows{};
     std::array<Choice,3> modes{};
@@ -52,7 +52,7 @@ struct Sheet final : Window {
         auto input=TextInput::create(107.f,"-");
         input->setCommonFilter(CommonFilter::Uint);input->setMaxCharCount(digits);
         input->setString(value?std::to_string(value):"");input->setID(std::move(id));
-        input->setPosition({x,149});input->setScale(.86f);m_mainLayer->addChild(input,5);
+        input->setPosition({x,155});input->setScale(.79f);m_mainLayer->addChild(input,5);
         return input;
     }
     int value(TextInput* entry)const{
@@ -70,17 +70,32 @@ struct Sheet final : Window {
         if(t<1 || t>maxTPS){
             noteText("Target TPS must be between 1 and 999999.",coral);return false;
         }
+        auto distance=parseMargin(margin->getString());
+        if(!distance){
+            noteText("Spike margin must be 0 to 30, with up to 3 decimals.",coral);return false;
+        }
+        bool changed=s->tps!=t || s->routeOnly!=only || s->releases!=includeUp ||
+            s->spikeMargin!=*distance || (!s->hasEdits() && s->group!=g);
         if(!s->hasEdits())s->group=g;
-        if(s->reportReady && (s->tps!=t || s->routeOnly!=only || s->releases!=includeUp)){
+        if(changed)s->resume.clear();
+        if(s->reportReady && changed){
             s->reportReady=s->hasBaseline=false;s->windows.clear();
             s->status="Test settings changed. Recheck this route.";
         }
         s->tps=t;s->routeOnly=only;s->releases=includeUp;
         auto mod=Mod::get();
+        if(s->spikeMargin!=*distance){
+            s->spikeMargin=*distance;
+            mod->setSettingValue<double>("spike-margin",*distance/1000.);
+        }
         mod->setSavedValue("tps",t);
         mod->setSavedValue("releases",includeUp);
         mod->setSavedValue("route-only",only);
         return true;
+    }
+    void apply(CCObject*){
+        if(!save(false))return;
+        noteText(fmt::format("Saved. Spike margin is {:.3f} editor units.",s->spikeMargin/1000.),aqua);
     }
     void updateScope(){
         int active=only?2:includeUp?1:0;
@@ -151,7 +166,7 @@ struct Sheet final : Window {
             "Early, Late and Skip show what survived. Off grid means an exact shift was unavailable. "
             "Recheck runs without editing.":
             "Use a <cy>copy</c> of your level. Record a playtest and press Stop, or import an Eclipse replay. "
-            "Match uses the measured physics rate.\n\n"
+            "Spike margin sets the minimum gap from your hitbox in editor units. Lower it for tighter timing.\n\n"
             "Buff adds hidden spikes on a free layer. Select an existing corridor group to repair it. "
             "It can move or remove hazards. Stop keeps edits. Use Undo for each change.";
         FLAlertLayer::create(nullptr,"TickForge",guide,"OK",nullptr,368.f)->show();
@@ -160,27 +175,33 @@ struct Sheet final : Window {
     void setupFields(){
         bool edited=s->hasEdits();
         bool empty=s->tape.steps.empty();
-        band(110,160,187,67);band(308,160,187,67);
-        label(m_mainLayer,"Group ID",29,179,.38f,sky,120,"bigFont.fnt",0);
-        label(m_mainLayer,"Target TPS",227,179,.38f,sky,150,"bigFont.fnt",0);
-        group=number("group"_spr,s->group,75,4);
+        for(int i=0;i<3;++i){
+            float x=79+130*i;
+            band(x,156,124,80);
+            label(m_mainLayer,i==0?"Group ID":i==1?"Target TPS":"Spike margin",x,183,.37f,sky,112,"bigFont.fnt");
+        }
+        group=number("group"_spr,s->group,79,4);
         group->setEnabled(!edited);
-        rate=number("rate"_spr,s->tps,273,6);
-        if(!edited)choice("free"_spr,"Free",160,149,63,25,menu_selector(Sheet::chooseFree),slate,aqua,.65f);
-        else label(m_mainLayer,"In use",160,149,.55f,muted,62);
-        auto matchButton=choice("match"_spr,"Match",358,149,63,25,menu_selector(Sheet::match),slate,aqua,.65f);
+        rate=number("rate"_spr,s->tps,209,6);
+        margin=number("spike-margin"_spr,0,339,6);
+        margin->setCommonFilter(CommonFilter::UFloat);
+        margin->setString(fmt::format("{:.3f}",s->spikeMargin/1000.));
+        if(!edited)choice("free"_spr,"Free group",79,129,103,19,menu_selector(Sheet::chooseFree),slate,aqua,.58f);
+        else label(m_mainLayer,"In use",79,129,.56f,muted,84);
+        auto matchButton=choice("match"_spr,"Match",209,129,103,19,menu_selector(Sheet::match),slate,aqua,.58f);
         matchButton.enable(s->rate>0 && !stale);
-        band(209,96,385,53);
-        modes[0]=choice("presses"_spr,"Presses",84,106,120,23,menu_selector(Sheet::selectScope));
-        modes[1]=choice("both"_spr,"Presses + releases",209,106,120,23,menu_selector(Sheet::selectScope));
-        modes[2]=choice("route"_spr,"Route only",334,106,120,23,menu_selector(Sheet::selectScope));
-        scopeHint=label(m_mainLayer,"",209,82,.54f,pale,360);
+        choice("apply"_spr,"Apply settings",339,129,103,19,menu_selector(Sheet::apply),slate,aqua,.58f);
+        band(209,87,385,47);
+        modes[0]=choice("presses"_spr,"Presses",84,96,120,21,menu_selector(Sheet::selectScope));
+        modes[1]=choice("both"_spr,"Presses + releases",209,96,120,21,menu_selector(Sheet::selectScope));
+        modes[2]=choice("route"_spr,"Route only",334,96,120,21,menu_selector(Sheet::selectScope));
+        scopeHint=label(m_mainLayer,"",209,74,.54f,pale,360);
         updateScope();
         auto guide=empty?"Record to measure TPS. The target sets the test interval.":
             edited?"Recheck tests the current level without moving or adding spikes.":
             s->contacts.empty()?"Buff adds hidden spikes. Use a copy. Undo removes the batch.":
             "Buff can move or remove existing hazards. Use a copy of the level.";
-        label(m_mainLayer,stale?"Record again or import a replay to use this level.":guide,209,56,.54f,gold,382);
+        label(m_mainLayer,stale?"Record again or import a replay to use this level.":guide,209,53,.54f,gold,382);
         if(empty || stale){
             action("record"_spr,"Record",117,28,161,menu_selector(Sheet::capture));
             action("import"_spr,"Import macro",298,28,169,menu_selector(Sheet::pick),false);

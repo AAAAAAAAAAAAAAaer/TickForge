@@ -11,7 +11,6 @@
 namespace tf {
 using namespace forge;
 constexpr ccColor3B aqua{87,237,218}, gold{255,202,99}, pale{217,230,250}, coral{255,132,111};
-constexpr float clearance=.035f;
 inline std::string pressCount(int n){return fmt::format("{} {}",n,n==1?"press":"presses");}
 enum class Mode {idle,record,test};
 enum class Result {untested,blocked,open,unavailable};
@@ -42,6 +41,8 @@ struct Session : CCNode {
     Ref<CCDrawNode> ghost=nullptr;
     Mode mode=Mode::idle;
     int group=1,tps=240,rate=0,placed=0;
+    int spikeMargin=defaultMargin,spikeSpacing=defaultSpacing;
+    float clearance()const{return marginDistance(spikeMargin);}
     short hazardLayer=0;
     bool releases=false,damaged=false,inside=false,inject=false,ownStop=false;
     bool running=false,pending=false,invalid=false,hasBaseline=false;

@@ -2,6 +2,8 @@
 // position through integration, never by teleporting to an assumed hit.
 void fineWave(int rate,int presses,bool identical=false){
     Session s;
+    // A one-tick displacement here is smaller than the default margin.
+    // Exercise the closest-safe option all the way up to 999,999 TPS.
     s.group=3;s.tps=rate;s.guarded=true;
     int interval=rate/40;
     int n=interval*(presses*2+1);
@@ -27,7 +29,10 @@ void fineWave(int rate,int presses,bool identical=false){
         assert(!s.build() && s.ed.live==0 && !s.ed.history.count());
         s.tps=rate;
     }
-    assert(s.build());s.audit();
+    assert(s.build());
+    // Start with a wider corridor so the trial must actually add gates.
+    s.spikeMargin=0;
+    s.audit();
     int calls=0;
     while(s.mode==Mode::test){
         assert(++calls<presses*20+10);

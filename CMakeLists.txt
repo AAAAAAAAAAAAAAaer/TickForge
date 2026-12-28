@@ -3,11 +3,19 @@ option(TICKFORGE_TESTS_ONLY "Build standalone tests without Geode or the game" O
 if(CMAKE_HOST_APPLE AND NOT TICKFORGE_TESTS_ONLY AND NOT CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "macOS targets" FORCE)
 endif()
-project(TickForge VERSION 1.9.1 LANGUAGES CXX)
+project(TickForge VERSION 1.9.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+add_library(tickforge_zstd STATIC third_party/zstd/zstddeclib.c)
+set_target_properties(tickforge_zstd PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 set(TICKFORGE_SOURCES
+    core/Macro.cpp
+    core/formats/Eclipse.cpp
+    core/formats/Echo.cpp
+    core/formats/EchoStart.cpp
+    core/formats/EchoJSON.cpp
+    core/formats/Silicate.cpp
     src/Playback.cpp
     src/Timing.cpp
     src/Placement.cpp
@@ -43,6 +51,7 @@ if(NOT EXISTS "${ECLIPSE_HEADERS}/eclipse.eclipse-menu/config.hpp")
 endif()
 
 add_library(TickForge SHARED main.cpp native/Editor.cpp native/Controls.cpp native/Picker.cpp ${TICKFORGE_SOURCES})
+target_link_libraries(TickForge tickforge_zstd)
 target_include_directories(TickForge PRIVATE core native src)
 target_include_directories(TickForge SYSTEM PRIVATE "${ECLIPSE_HEADERS}")
 if(WIN32)

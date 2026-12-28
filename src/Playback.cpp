@@ -421,7 +421,7 @@ void Session::collision(int p,Box before,Box after,bool hit) {
         if(!before.valid() || !after.valid()){failure="Invalid replay hitbox. No result.";return;}
         if(!prefix && reduce.pass==Pass::scan){
             if(!(ref.mask&(1u<<p)) || !after.same(tape.after(ref,p),.0001f))
-                reduce.observe(testIndex,tick,tps,after,shape,original.get());
+                reduce.observe(testIndex,tick,tps,after,shape,original.get(),clearance());
         }else if(!prefix && reduce.pass==Pass::normal)sampleGate(p,after,ref);
         if(prefix && after!=tape.after(ref,p))
             failure=fmt::format("Replay diverged at F{}. Check the start position and physics.",tick);

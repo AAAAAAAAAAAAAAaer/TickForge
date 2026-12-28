@@ -1,3 +1,4 @@
+#include <fstream>
 #include "Macro.hpp"
 #include "Library.hpp"
 #include "Timing.hpp"

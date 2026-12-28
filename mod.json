@@ -22,6 +22,32 @@
             "description": "Show the last 0.3 seconds of hitboxes while recording or importing. Disable to hide the trail and keep the recording counter.",
             "type": "bool",
             "default": true
+        },
+        "spike-margin": {
+            "name": "Spike margin",
+            "description": "Minimum gap between the recorded hitbox and generated spikes, in editor units. Smaller values make tighter routes. Zero uses the closest safe position. Set up to three decimal places.",
+            "type": "float",
+            "default": 0.013,
+            "min": 0.0,
+            "max": 30.0,
+            "control": {
+                "slider": false,
+                "arrow-step": 0.001,
+                "big-arrows": true,
+                "big-arrow-step": 0.1
+            }
+        },
+        "spike-spacing": {
+            "name": "Spike spacing (%)",
+            "description": "Space between neighboring corridor spikes as a percentage of the local player size. Lower values place more spikes. Timing tests can add extra spikes.",
+            "type": "int",
+            "default": 89,
+            "min": 20,
+            "max": 95,
+            "control": {
+                "slider": true,
+                "arrow-step": 1
+            }
         }
     }
 }

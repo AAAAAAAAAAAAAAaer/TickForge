@@ -25,16 +25,33 @@ struct Library {
         for(size_t i=0;i<files.size();++i)
             if(files[i].search.find(term)!=std::string::npos)matches.push_back(i);
     }
-    void scan(std::filesystem::path const& folder){
+    static bool supported(std::string_view name){
+        for(auto ext:{".gdr2",".gdr.json",".echo",".echo.json",".slc",".slc1",".slc2",".slc3"})
+            if(name.ends_with(ext))return true;
+        return false;
+    }
+    void scan(std::filesystem::path const& folder){scanAll({folder});}
+    void scanAll(std::vector<std::filesystem::path> const& folders){
+        files.clear();matches.clear();error.clear();
+        for(auto const& folder:folders)append(folder);
+        std::sort(files.begin(),files.end(),[](auto const& a,auto const& b){
+            return a.when!=b.when?a.when>b.when:a.path<b.path;
+        });
+        files.erase(std::unique(files.begin(),files.end(),[](auto const& a,auto const& b){
+            return a.path==b.path;
+        }),files.end());
+        filter({});
+    }
+private:
+    void append(std::filesystem::path const& folder){
         namespace fs=std::filesystem;
-        files.clear();error.clear();
         std::error_code ec;
         for(fs::directory_iterator it(folder,ec),end;!ec && it!=end;it.increment(ec)){
             auto path=it->path();
             auto utf8=path.filename().u8string();
             std::string name(reinterpret_cast<const char*>(utf8.data()),utf8.size());
             auto key=lowercase(name);
-            if(!key.ends_with(".gdr2") && !key.ends_with(".gdr.json"))continue;
+            if(!supported(key))continue;
             std::error_code err;
             if(!fs::is_regular_file(it->symlink_status(err)) || err)continue;
             auto when=it->last_write_time(err);
@@ -42,11 +59,8 @@ struct Library {
             for(char& c:name)if(static_cast<unsigned char>(c)<32)c=' ';
             files.push_back({std::move(path),when,std::move(name),std::move(key)});
         }
-        if(ec && ec!=std::errc::no_such_file_or_directory)error="Cannot access the Eclipse replay folder.";
-        std::sort(files.begin(),files.end(),[](auto const& a,auto const& b){
-            return a.when!=b.when?a.when>b.when:a.path<b.path;
-        });
-        filter({});
+        if(ec && ec!=std::errc::no_such_file_or_directory)
+            error="A replay folder was inaccessible. Use Browse.";
     }
 };
 }

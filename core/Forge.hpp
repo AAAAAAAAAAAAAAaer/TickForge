@@ -1,5 +1,6 @@
 #pragma once
 #include "Timing.hpp"
+#include "SpikeSettings.hpp"
 
 namespace forge {
 struct Spot {float x,y;};
@@ -177,13 +178,21 @@ struct Guard {
 struct Plan {
     Shape shape;
     int tps;
-    float gap;
+    float gap,ratio;
     std::vector<Spot> points;
     std::vector<Spot> dimensions;
     std::unordered_map<uint64_t,std::vector<unsigned>> bins;
     bool overflow=false;
     static constexpr unsigned maxPoints=75000;
-    Plan(Shape s,int rate,float clearance):shape(s),tps(rate),gap(clearance){}
+    Plan(Shape s,int rate,float clearance,int spacing=defaultSpacing):
+        shape(s),tps(rate),gap(std::max(fineGap,clearance)),ratio(std::clamp(spacing,20,95)/100.f){}
+    // Bias the proposed face outwards by half a milligrid step. At large
+    // world coordinates the next representable float can be much farther.
+    // The complete route and the actual native hitbox are checked separately.
+    float offset(float edge,float half,bool positive)const{
+        float slack=std::max(.00051f,std::abs(edge)*std::numeric_limits<float>::epsilon());
+        return positive ? edge+half+(gap+slack) : edge-half-(gap+slack);
+    }
     static float rounded(float x){return float(std::round(double(x)*1000.)*.001);}
     bool add(Guard const& guard,float x,float y,float separation){
         Spot pos{rounded(x-shape.ox),rounded(y-shape.oy)};
@@ -197,15 +206,15 @@ struct Plan {
                 if(dx*dx+dy*dy<separation*separation)return false;
             }
         }
-        if(!guard.safe(shape.at(pos),gap*.84f))return false;
+        if(!guard.safe(shape.at(pos),gap))return false;
         if(points.size()>=maxPoints){overflow=true;return false;}
         bins[id(ix,iy)].push_back(unsigned(points.size()));
         points.push_back(pos);
         return true;
     }
     void outline(Guard const& g,Box a,Box prev,Box next,float spacing){
-        const float l=a.l-shape.halfW-gap,r=a.r+shape.halfW+gap;
-        const float b=a.b-shape.halfH-gap,t=a.t+shape.halfH+gap;
+        const float l=offset(a.l,shape.halfW,false),r=offset(a.r,shape.halfW,true);
+        const float b=offset(a.b,shape.halfH,false),t=offset(a.t,shape.halfH,true);
         float dx=next.x()-prev.x(),dy=next.y()-prev.y();
         bool flat=std::abs(dy)<.0005f && std::abs(a.y()-prev.y())<.0005f;
         bool vert=std::abs(dx)<.0005f && std::abs(a.x()-prev.x())<.0005f;
@@ -246,7 +255,6 @@ struct Plan {
         // Successive proposals on one side of a high-rate route usually
         // overlap the last accepted anchor. Cache only a rejection witness.
         // Acceptance still requires the complete grid and route checks.
-        constexpr float ratio=.89f;
         const float sx=2*shape.halfW,sy=2*shape.halfH;
         Spot recent[2]={{-1000,-1000},{-1000,-1000}};
         auto offer=[&](float x,float y,float width,float height,int track=-1){
@@ -268,7 +276,7 @@ struct Plan {
                     return;
                 }
              }
-            if(!guard.safe(shape.at(pos),gap*.84f))return;
+            if(!guard.safe(shape.at(pos),gap))return;
             if(points.size()>=maxPoints){overflow=true;return;}
             bins[id(cell(pos.x),cell(pos.y))].push_back(unsigned(points.size()));
             points.push_back(pos);dimensions.push_back({width,height});
@@ -309,8 +317,8 @@ struct Plan {
                         v={std::lerp(last.l,a.l,t),std::lerp(last.b,a.b,t),
                            std::lerp(last.r,a.r,t),std::lerp(last.t,a.t,t)};
                     }
-                    float l=v.l-shape.halfW-gap,r=v.r+shape.halfW+gap;
-                    float b=v.b-shape.halfH-gap,top=v.t+shape.halfH+gap;
+                    float l=offset(v.l,shape.halfW,false),r=offset(v.r,shape.halfW,true);
+                    float b=offset(v.b,shape.halfH,false),top=offset(v.t,shape.halfH,true);
                     if(!vy){
                         offer((l+r)*.5f,top,w,h,0);offer((l+r)*.5f,b,w,h,1);
                     }else if(!vx){
@@ -413,11 +421,10 @@ struct GatePool {
         boxes[count++]=actual;
     }
 };
-constexpr float fineGap=.00003f;
 // Use editor-grid positions. Try both faces and all corners of the shifted
 // hitbox. A candidate must penetrate the shifted route AND clear the whole
 // unmodified route. The actual spawned object gets checked again in GD.
-inline std::optional<Spot> fineGate(Guard const& g,Shape shape,Box alt){
+inline std::optional<Spot> fineGate(Guard const& g,Shape shape,Box alt,float minimum=fineGap){
     if(!alt.valid())return {};
     for(float depth:{.008f,.003f,.001f,.0004f,.0001f,.00004f}){
         float l=alt.l-shape.halfW+depth,r=alt.r+shape.halfW-depth;
@@ -426,7 +433,7 @@ inline std::optional<Spot> fineGate(Guard const& g,Shape shape,Box alt){
             Spot p{Plan::rounded(x-shape.ox),Plan::rounded(y-shape.oy)};
             if(p.x<0 || p.y<0 || p.x>9999999 || p.y>9999999)continue;
             Box object=shape.at(p);
-            if(object.touches(alt,-fineGap) && g.safe(object,fineGap))return p;
+            if(object.touches(alt,-fineGap) && g.safe(object,minimum))return p;
         }
     }
     return {};

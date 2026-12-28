@@ -19,7 +19,7 @@ bool Session::collectGroup(Guard const& range) {
         }
         Box r=rect(o);
         // A partial recording must never erase another section of a saved group.
-        if(!r.valid() || range.safe(r,.09f) || !range.safe(r,.001f))continue;
+        if(!r.valid() || range.safe(r,clearance()+.09f) || !range.safe(r,fineGap))continue;
         auto k=unsigned(eligible.size());
         if(!member.emplace(o,k).second)continue;
         eligible.push_back(o);
@@ -103,7 +103,7 @@ void Session::planReplacements() {
             auto it=bins.find(id(x,y));if(it==bins.end())continue;
             for(auto k:it->second)if(k!=i){
                 if(k>=sizes.size()){
-                    if(links(b,boxes[k],size,.89f))repairs.push_back(k);
+                    if(links(b,boxes[k],size,spikeSpacing/100.f))repairs.push_back(k);
                 }else if(links(b,boxes[k],{std::min(size.x,sizes[k].x),std::min(size.y,sizes[k].y)},1.f))
                     neighbors.push_back(k);
             }
@@ -311,7 +311,7 @@ void Session::nextPass(int locked) {
             for(unsigned i=0;i<reduce.cover.keep.size();++i)
                 if(reduce.cover.keep[i])points.push_back(reduce.options[i]);
             if(guarded){
-                Plan border(shape,tps,.013f);
+                Plan border(shape,tps,clearance(),spikeSpacing);
                 border.corridor(*original,tape);
                 if(border.overflow || border.points.size()+points.size()>Plan::maxPoints){
                     hasBaseline=false;finish("Corridor exceeds 75,000 spikes. Record a shorter section.");return;
