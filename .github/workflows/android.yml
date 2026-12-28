@@ -1,0 +1,104 @@
+name: Android ARM
+on:
+  push:
+    branches: [main, android-arm]
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [Android32, Android64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Get verified Eclipse headers
+        run: |
+          curl -fsSL --retry 3 https://api.geode-sdk.org/v1/mods/eclipse.eclipse-menu/versions/1.10.2/download -o "$RUNNER_TEMP/eclipse.zip"
+          mkdir -p deps/eclipse.eclipse-menu
+          cd deps/eclipse.eclipse-menu
+          python -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall('.', ['config.hpp','events.hpp'])" "$RUNNER_TEMP/eclipse.zip"
+          sha256sum -c <<'EOF'
+          16e03fa3f86a6a932d11a666d1f471bb4b749f99664f4be758d5fa636699f05a  config.hpp
+          f9e0c828ef4bad957c69e6b09d177fd3b118eb127e44131d3482e04b5ac7573b  events.hpp
+          EOF
+      - uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        with:
+          target: ${{ matrix.target }}
+          sdk: given
+          bindings-ref: bd19e9a8ae57080b58f9288e40c6cc75755e8356
+          android-ndk-version: 29.0.14206865
+          combine: true
+
+  package:
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        id: merge
+        with:
+          delete-artifacts: false
+          zstd: false
+      - name: Validate manifest and both Android libraries
+        working-directory: ${{ steps.merge.outputs.build-output }}
+        shell: python
+        run: |
+          import json, struct, zipfile
+          with zipfile.ZipFile('tickforge.tickforge.geode') as z:
+              assert z.testzip() is None
+              m = json.loads(z.read('mod.json'))
+              assert m['id'] == 'tickforge.tickforge' and m['gd']['android'] == '2.2091'
+              for bits, cls, cpu in [(32,1,40), (64,2,183)]:
+                  name = f"tickforge.tickforge.android{bits}.so"
+                  assert z.namelist().count(name) == 1
+                  so = z.read(name)
+                  assert so[:6] == b'\x7fELF' + bytes([cls,1])
+                  assert struct.unpack_from('<HH',so,16) == (3,cpu)
+                  off = struct.unpack_from('<I',so,28)[0] if cls == 1 else struct.unpack_from('<Q',so,32)[0]
+                  size, count = struct.unpack_from('<HH',so,42 if cls == 1 else 54)
+                  segments = [so[i:i+size] for i in range(off,off+count*size,size)]
+                  loads = [s for s in segments if int.from_bytes(s[:4],'little') == 1]
+                  assert loads and all(int.from_bytes(s[-bits//8:],'little') >= 16384 for s in loads)
+                  print(name, len(so), 'bytes, ARM shared library, 16 KB aligned')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TickForge-Android
+          path: ${{ steps.merge.outputs.build-output }}/tickforge.tickforge.geode
+          if-no-files-found: error
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            emulator: qemu-aarch64
+          - abi: armeabi-v7a
+            emulator: qemu-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install ARM emulation
+        run: sudo apt-get update -qq && sudo apt-get install -y qemu-user
+      - name: Cross-compile Android tests
+        run: |
+          cmake -S . -B checks -G Ninja -DTICKFORGE_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-23 -DANDROID_STL=c++_static \
+            -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_CROSSCOMPILING_EMULATOR=${{ matrix.emulator }}
+          cmake --build checks --parallel 4
+      - name: Run tests using Android libc
+        run: TMPDIR=/tmp ctest --test-dir checks --output-on-failure -j 2
