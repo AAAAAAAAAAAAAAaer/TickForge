@@ -8,12 +8,11 @@ Geometry Dash 2.2091 · Geode 6.1.0 · Windows x64 and macOS
 
 ### Windows preview
 
-1. Open [Windows x64 builds](https://github.com/AAAAAAAAAAAAAAaer/TickForge/actions/workflows/windows.yml). Sign in to GitHub and select a successful run for this branch.
-2. Under **Artifacts**, download **TickForge-Windows-x64**. Extract the ZIP once and leave `tickforge.tickforge.geode` intact. The original v1.9.1 release download is Mac-only.
-3. Close Geometry Dash. In Steam, open Geometry Dash → Manage → Browse local files. Back up any previous TickForge package outside `geode/mods` and place the new file there.
-4. Launch the game and check the Geode mod list. Use a duplicate level to record a short route, stop and run Recheck. Test Eclipse import separately with a known replay.
+1. Open the [Windows x64 preview](https://github.com/AAAAAAAAAAAAAAaer/TickForge/releases/tag/v1.9.1-win64.1) and download **tickforge.tickforge.geode** under Assets. Leave the package intact. The original v1.9.1 download is for Mac.
+2. Close Geometry Dash. In Steam, open Geometry Dash → Manage → Browse local files. Back up any previous TickForge package outside `geode/mods` and place the new file there.
+3. Launch the game and check the Geode mod list. Use a duplicate level to record a short route, stop and run Recheck. Test Eclipse import separately with a known replay.
 
-Windows gameplay still needs in-game verification. If you report an issue, include the workflow run number, OS, GD and Geode versions, TPS and first failing frame.
+Windows gameplay still needs in-game verification. If you report an issue, include the release tag or workflow run number, OS, GD and Geode versions, TPS and first failing frame.
 
 **Use a copy of the level.** During recording and diagnostics TickForge inspects native hazard candidates for both players and records contact intervals. Blocks and gameplay triggers remain active. The Geode log includes each player, hazard ID, zero-based physics steps and the first pair of overlapping rectangles per interval. An imported capture must reach the last input and its tail.
 
@@ -98,8 +97,8 @@ From this directory, use CMake 3.25 or later and a C++23 compiler with std::form
 
 ```sh
 cmake -S . -B checks -DTICKFORGE_TESTS_ONLY=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build checks --parallel 4
-ctest --test-dir checks --output-on-failure
+cmake --build checks --config Release --parallel 4
+ctest --test-dir checks -C Release --output-on-failure
 ```
 
 The import test also accepts replay paths as arguments. To compare the two versions, unpack the rollback archive and point the following command at its old source directory. It runs one warm-up and nine timed pairs for each case. Use a quiet machine.
