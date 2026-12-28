@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/tickforge.png" alt="TickForge logo" width="144" height="144">
+</p>
+
 # TickForge 1.9.1
 
 **Use a copy of the level.** During recording and diagnostics TickForge inspects native hazard candidates for both players and records contact intervals. Blocks and gameplay triggers remain active. The Geode log includes each player, hazard ID, zero-based physics steps and the first pair of overlapping rectangles per interval. An imported capture must reach the last input and its tail.
