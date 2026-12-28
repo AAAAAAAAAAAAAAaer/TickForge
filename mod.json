@@ -1,0 +1,25 @@
+{
+    "geode": "6.1.0",
+    "gd": {
+        "mac": "2.2091"
+    },
+    "id": "luke.tickforge",
+    "name": "TickForge",
+    "version": "v1.9.1",
+    "developer": "Luke",
+    "description": "Correct hazard collisions, keep spikes clear of solids and verify the full recording with damage on. Includes Eclipse GDR2 import and one-frame checks.",
+    "settings": {
+        "turbo": {
+            "name": "Turbo replays",
+            "description": "Resume from verified checkpoints on supported layouts. Full original runs still check the route. Turn off to replay every trial from the start.",
+            "type": "bool",
+            "default": true
+        },
+        "preview": {
+            "name": "Recording trail",
+            "description": "Show the last 0.3 seconds of hitboxes while recording or importing. Disable to hide the trail and keep the recording counter.",
+            "type": "bool",
+            "default": true
+        }
+    }
+}

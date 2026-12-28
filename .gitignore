@@ -1,0 +1,7 @@
+/build/
+/checks/
+/native-build/
+/cmake-build-*/
+.DS_Store
+*.geode
+*.dylib

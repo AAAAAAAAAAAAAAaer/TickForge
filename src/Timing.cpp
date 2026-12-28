@@ -1,0 +1,287 @@
+#include "Session.hpp"
+
+namespace tf {
+
+int Session::expectedSteps()const {
+    return stage==Stage::local && localEnd>=0?localEnd+1:int(tape.steps.size());
+}
+
+void Session::queueSpecial(Stage kind,int at) {
+    stage=kind;firstUnsafe=at;contacts.clear();checksMade=0;
+    reportReady=hasBaseline=false;
+    if(trials.empty() || trials.back().which>=0)trials.push_back({});
+    testIndex=int(trials.size())-1;
+    running=false;mode=Mode::test;pending=true;hold=1;tool->setVisible(false);
+}
+
+void Session::startTiming() {
+    stage=Stage::timing;resetReduction();
+    if(routeOnly){
+        trials.clear();checks.clear();windows.clear();liveCount=0;
+        queueSpecial(Stage::finalRun,0);return;
+    }
+    makeTrials();
+    // A corrected corridor is retested as-is. Do not reintroduce a spike
+    // just corrected for killing the original at that same timing.
+    verifying=readOnly || repairOnly || lastUnsafe>=0;
+    startPass();
+}
+
+void Session::startBuff() {
+    readOnly=false;trimmed=-1;cleanupCount=0;offGrid=0;
+    if(moved || deleted)queueSpecial(Stage::local,firstUnsafe);
+    else startTiming();
+}
+
+void Session::completedTiming(int removed,int unknown) {
+    cleanupCount+=removed;offGrid=unknown;
+    // The last job is already an unskipped original from frame zero. Reuse
+    // its evidence iff nothing has changed since it ran. Masked passes and
+    // real removals always require a separate, full unfiltered replay.
+    bool masked=reduce.existing;
+    resetReduction();
+    if(masked || removed || resume.skipped){queueSpecial(Stage::finalRun,0);return;}
+    finishVerified();
+}
+
+bool Session::recheck() {
+    if(mode!=Mode::idle || level->m_playbackMode!=PlaybackMode::Not ||
+       tape.steps.empty() || !hasEdits() || stamp()!=builtStamp){
+        status="Level changed. Record a new route before checking.";
+        reportReady=hasBaseline=false;
+        return false;
+    }
+    readOnly=true;
+    lastUnsafe=-1;
+    offGrid=0;
+    resume.clear();
+    startTiming();
+    return mode==Mode::test;
+}
+
+void Session::failRun(std::string message) {
+    reportReady=hasBaseline=false;windows.clear();finish(std::move(message));
+}
+
+void Session::afterReplay() {
+    if(testIndex<0 || testIndex>=int(trials.size()) || tape.steps.empty()){
+        failRun("Missing replay data. Record the route again.");return;
+    }
+    if(!originalJob()){
+        auto job=trials[testIndex];
+        if(job.which>=0 && reduce.pass==Pass::normal && failure.empty() && failTick>=0 &&
+           failTick<std::min(job.at,tape.inputs[job.which].tick)){
+            if(readOnly){failRun("Hit before the changed input. No edits made.");return;}
+            resetReduction();lastUnsafe=failTick;queueSpecial(Stage::diagnose,failTick);return;
+        }
+        endTrial();return;
+    }
+    if(!failure.empty()){failRun(failure);return;}
+    if(failTick>=0 || (!diagnostic() && !contacts.empty())){
+        if(readOnly){
+            failRun(fmt::format("Original hit at F{}. No verified result.",std::max(failTick,0)));return;
+        }
+        if(stage==Stage::diagnose){
+            failRun(fmt::format("Unresolved solid or non-hazard death at F{}. No verified result.",failTick));return;
+        }
+        int hit=failTick<0?firstUnsafe:failTick;
+        log::info("Original failed at F{} / running a full hazard scan from the previous safe state",hit);
+        resetReduction();lastUnsafe=hit;
+        queueSpecial(Stage::diagnose,hit);return;
+    }
+    bool full=tick+1==int(tape.steps.size());
+    if(tick<0 || tick>=int(tape.steps.size()) || tick+1<expectedSteps() ||
+       (full && cursor!=int(actions.size())) ||
+       (!full && cursor<int(actions.size()) && actions[cursor].tick<=tick) ||
+       seen!=tape.steps[std::min(tick,int(tape.steps.size())-1)].mask || !checksMade ||
+       (stage!=Stage::timing && stamp()!=builtStamp)){
+        failRun("Incomplete playback or changed level. No verified result.");return;
+    }
+    if(stage==Stage::timing){endTrial();return;}
+    if(stage==Stage::diagnose){
+        if(contacts.empty()){
+            failRun(fmt::format("No editable hazard reproduced the death at F{}. Check solid collisions and physics.",lastUnsafe));return;
+        }
+        liveSolids.sealDense();
+        if(!original || !correctContacts(*original)){failRun(status);return;}
+        queueSpecial(Stage::local,std::min(firstUnsafe,lastUnsafe));return;
+    }
+    if(stage==Stage::local){startTiming();return;}
+    finishVerified();
+}
+
+void Session::finishVerified() {
+    if(tick+1!=int(tape.steps.size()) || checksMade<int(tape.steps.size()) ||
+       resume.skipped || reduce.existing || !strictDamage() ||
+       ((placed || moved || repairOnly) && !nativeLists)){
+        failRun("Damage verification unavailable. Disable external noclip and retry.");return;
+    }
+    hasBaseline=true;
+    int fixed=publishWindows();
+    log::info("Full unmasked verification: {} ticks, {} inputs, {} collision checks, zero deaths, {} off grid",
+              tape.steps.size(),actions.size(),checksMade,offGrid);
+    std::string summary="0 deaths";
+    if(!checks.empty())summary+=fmt::format("   /   {}/{} 1F",windows.size(),checks.size());
+    else summary+=fmt::format("   /   {} ticks   /   {}",tape.steps.size(),routeOnly?"1F off":"no timing inputs");
+    if(trimmed>=0)summary+=fmt::format("   /   {} of {} removed",trimmed,trimmed+placed);
+    else if(placed)summary+=fmt::format("   /   {} spikes",placed);
+    if(fixed)summary+=fmt::format("   /   {} fixed",fixed);
+    if(moved)summary+=fmt::format("   /   {} moved",moved);
+    if(deleted+cleanupCount)summary+=fmt::format("   /   {} removed",deleted+cleanupCount);
+    finish(std::move(summary));
+}
+
+void Session::startPass() {
+    reportReady=false;windows.clear();liveCount=0;
+    if(stamp()!=builtStamp){hasBaseline=false;finish("Level changed before the test. Try again.");return;}
+    for(auto& c:checks){
+        c.skipped=Result::untested;
+        if(c.early!=Result::unavailable)c.early=Result::untested;
+        if(c.late!=Result::unavailable)c.late=Result::untested;
+    }
+    hasBaseline=false;
+    retried=false;mode=Mode::test;pending=true;hold=2;testIndex=0;tool->setVisible(false);
+}
+
+void Session::audit() {
+    if(!placed || tape.steps.empty() || mode!=Mode::idle)return;
+    if(builtStamp!=stamp()){finish("Level has changed. Record a fresh route before testing.");return;}
+    resetReduction();
+    makeTrials();startPass();
+}
+
+int Session::publishWindows() {
+    windows.clear();
+    int fixed=0;
+    for(int i=0;i<int(checks.size());++i)if(checks[i].oneFrame(guarded)){
+        windows.push_back(i);
+        fixed+=checks[i].repaired;
+    }
+    liveCount=int(windows.size());
+    reportReady=true;
+    return fixed;
+}
+
+// Export every check, regardless of the current results-page filter. Only
+// a completed, current verification may be exported.
+std::string Session::reportCSV()const {
+    if(mode!=Mode::idle || !reportReady || !hasBaseline || stamp()!=builtStamp)return {};
+    auto name=[](Result r){
+        switch(r){
+            case Result::blocked:return "blocked";
+            case Result::open:return "survived";
+            case Result::unavailable:return "off-grid";
+            default:return "not-tested";
+        }
+    };
+    std::string out="frame,seconds,target_tps,player,button,input,presses,early,late,skipped,one_frame,repaired\n";
+    for(auto const& c:checks){
+        if(c.event<0 || c.event>=int(tape.inputs.size()))return {};
+        auto e=tape.inputs[c.event];
+        if(e.tick<0 || e.tick>=int(tape.steps.size()))return {};
+        out+=fmt::format("{},{:.9f},{},{},{},{},{},{},{},{},{},{}\n",
+            e.tick,tape.steps[e.tick].time,tps,e.p1?1:2,e.key,e.down?"press":"release",
+            c.clicks,name(c.early),name(c.late),name(c.skipped),c.oneFrame(guarded)?1:0,c.repaired?1:0);
+    }
+    return out;
+}
+
+void Session::makeTrials() {
+    reportReady=false;windows.clear();liveCount=0;
+    verifying=false;alternatives.clear();
+    trials.clear();checks.clear();trials.push_back({});hasBaseline=false;
+    for(auto [i,clicks]:timings(tape.inputs)){
+        if(!clicks && !releases)continue;
+        Check check{i};check.clicks=clicks;
+        for(int sign:{-1,1}){
+            int j=neighbor(tape,i,sign,tps,true);
+            if(j<0)(sign<0?check.early:check.late)=Result::unavailable;
+            else trials.push_back({i,j,sign,clicks,int(checks.size())});
+        }
+        if(guarded && tape.inputs[i].down)trials.push_back({i,tape.inputs[i].tick,0,clicks,int(checks.size())});
+        checks.push_back(check);
+    }
+    if(trials.size()>1)trials.push_back({}); // Repeat original to catch drift.
+}
+
+void Session::endTrial() {
+    auto job=trials[testIndex];
+    if(!failure.empty()){hasBaseline=false;finish(failure);return;}
+    if(failTick<0 && (tick+1<int(tape.steps.size()) || !(seen&1))){
+        hasBaseline=false;finish("Replay ended early. Check physics and input settings.");return;
+    }
+    if(job.which<0){
+        maskedHere.clear();
+        if(failTick>=0){
+            hasBaseline=false;
+            finish(fmt::format("Original hit at step {}. Undo and record again.",failTick+1));return;
+        }
+        if(cursor!=int(actions.size()) || seen!=tape.steps.back().mask){
+            hasBaseline=false;finish("Original could not be reproduced. Check input settings.");return;
+        }
+        hasBaseline=true;
+    }else{
+        if(failTick>=0 && failTick<std::min(job.at,tape.inputs[job.which].tick)){
+            hasBaseline=false;finish("Unexpected hit before the changed input. Test invalid.");return;
+        }
+        // A dropped queued action must never masquerade as a lethal variation.
+        if(cursor<int(actions.size()) && actions[cursor].tick<=(failTick>=0?failTick:tick)){
+            hasBaseline=false;finish("Missed replay input. No timing result.");return;
+        }
+        bool blocked=failTick>=0;
+        protectRequired(blocked);
+        if(reduce.pass==Pass::reference || (reduce.pass==Pass::verify && !reduce.existing))
+            reduce.required[testIndex]=blocked;
+        if(reduce.pass==Pass::scan)reduce.natural[testIndex]=blocked;
+        if(reduce.pass==Pass::verify && reduce.existing && blocked!=reduce.required[testIndex]){
+            hasBaseline=false;
+            finish(fmt::format("Timing changed for input {}. Nothing removed.",job.which+1));return;
+        }
+        if(reduce.pass==Pass::normal && failTick<0 && !verifying){
+            if(retried){
+                int before=extra;
+                discardMiss();
+                if(extra>=before){
+                    hasBaseline=false;finish("Retry spike changed. Undo and record again.");return;
+                }
+            }else findGates();
+            while(!alternatives.empty()){
+                suggestion=alternatives.back();alternatives.pop_back();
+                if(tighten()){retried=true;pending=true;hold=1;return;}
+            }
+        }
+        if(job.row<0 || job.row>=int(checks.size()) || checks[job.row].event!=job.which){
+            hasBaseline=false;finish("Timing list changed. No verified result.");return;
+        }
+        {
+            auto& c=checks[job.row];
+            bool counted=c.oneFrame(guarded);
+            (job.side==0?c.skipped:job.side<0?c.early:c.late)=blocked?Result::blocked:Result::open;
+            if(blocked && retried && !verifying)c.repaired=true;
+            if(!counted && c.oneFrame(guarded))++liveCount;
+        }
+    }
+    retried=false;
+    if(++testIndex<int(trials.size())){pending=true;hold=1;return;}
+    // Confirm every result against the final geometry after any retained edit.
+    if(reduce.pass==Pass::normal && extra && !verifying){
+        planReplacements();verifying=true;startPass();return;
+    }
+    int locked=0,unknown=0;
+    for(auto& c:checks){
+        locked+=c.oneFrame(guarded);
+        unknown+=c.early==Result::unavailable || c.late==Result::unavailable;
+    }
+    if(reduce.pass!=Pass::normal){nextPass(locked);return;}
+    if(!hasBaseline || stamp()!=builtStamp){
+        hasBaseline=false;finish("Level changed. No verified timing result.");return;
+    }
+    if(repeatCleanup())return;
+    int removed=commitReplacements();
+    if(removed<0){
+        resetReduction();startPass();return;
+    }
+    completedTiming(removed,unknown);
+}
+
+} // namespace tf
