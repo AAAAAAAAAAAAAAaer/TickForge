@@ -4,7 +4,15 @@
 
 # TickForge 1.9.1
 
-Geometry Dash 2.2091 · Geode 6.1.0 · Windows x64 and macOS
+Geometry Dash 2.2091 · Geode 6.1.0 · Android ARM · Windows x64 · macOS
+
+### Android preview
+
+1. Download **tickforge.tickforge.geode** from the [Android release](https://github.com/AAAAAAAAAAAAAAaer/TickForge/releases/tag/v1.9.1-android.1). One package covers ARM64 and ARMv7. Leave it intact.
+2. Back up any older TickForge package outside your Geode mods folder. Install the new package through Geode, restart the game and check that TickForge is enabled.
+3. Open a duplicate level, tap **Buff** and record a short route. Stop, choose **Match** and try **Recheck** before editing. Start with short recordings, especially on 32-bit devices. Long runs at high TPS can use several GB of memory.
+
+The Android build uses standalone tests under ARM emulation. In-game touch controls and live playback still need device testing. For a bug report, include your device, Android version, Geometry Dash and Geode versions, TPS and a short reproduction.
 
 ### Windows preview
 
@@ -74,6 +82,8 @@ Trim is available after recording and under Options on the results panel. This s
 ## Build
 
 Set GEODE_SDK to the Geode SDK directory and run from this directory. Use Geode CLI 4.0.1 or newer. On Windows use an x64 developer shell with LLVM, Ninja and the Visual Studio C++ tools. The default Eclipse header path assumes Steam is installed in its standard location. To override it pass -DECLIPSE_HEADERS=/path/to/the/parent/of/eclipse.eclipse-menu to CMake. The source was developed against the Eclipse 1.10.2 headers.
+
+Android builds use the [Android workflow](.github/workflows/android.yml). It compiles both ABI variants with NDK r29, verifies the Eclipse headers, runs the standalone tests under QEMU and merges the ARM libraries with Geode CLI. To build locally with the same SDK, put the Eclipse 1.10.2 headers in `deps/eclipse.eclipse-menu/` and use the NDK toolchain with `ANDROID_STL=c++_shared`. Pair `arm64-v8a` with `GEODE_TARGET_PLATFORM=Android64` and `armeabi-v7a` with `GEODE_TARGET_PLATFORM=Android32` in separate build directories.
 
 Windows (PowerShell, adjust the path for your Steam library)
 
