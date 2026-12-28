@@ -137,6 +137,14 @@ struct Session : CCNode {
     void resumeTrial();
     bool retryCold();
     void saveFrame(float dt);
+    // Fixed-step routes can acknowledge the number of commands GD actually
+    // ran. A throttled update must not consume the next recorded boundary.
+    double replayHz=0;
+    bool deferred=false;
+    int previousEnd=-1;
+    unsigned stalledFrames=0;
+    void indexReplay();
+    bool acknowledgeFrame(int previousTick);
     bool exhausted()const;
     float replayFrame();
     bool live(GJBaseGameLayer* l)const;

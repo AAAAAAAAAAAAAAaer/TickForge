@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-beta.2
+
+- Pace fixed-rate editor recordings by observed physics steps. Yield when an editor update has only processed part of its recorded work.
+- Display recorded and target TPS separately and identify the exact failed verification check.
+
 ## 2.0.0-beta.1
 
 - Add Echo and Silicate alongside Eclipse in the replay library. Show supported file types in Geode and the editor.

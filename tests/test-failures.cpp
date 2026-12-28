@@ -148,6 +148,7 @@ void bypassFrames(){
             s.tape.frameEnds.push_back(end);
         }
         assert(end==int(hz)-1);
+        s.rate=int(hz);s.indexReplay();assert(s.replayHz==hz);
         for(int trial=1;trial<100;++trial){
             double remainder=trial/100.;
             s.frame=0;s.tick=-1;
@@ -161,9 +162,69 @@ void bypassFrames(){
         }
     }
 }
+void recordedBypass(){
+    Session s;
+    s.rate=20000;s.tps=240;
+    // Regression: the recording is independent of the selected timing grid.
+    for(int i=0;i<244568;++i){
+        s.tape.tick(1.f/20000);
+        if(i%100==99 || i==244567){
+            s.tape.frames.push_back(.005f);
+            s.tape.frameEnds.push_back(i);
+        }
+    }
+    s.indexReplay();
+    assert(s.replayHz==20000);
+    s.tick=-1;s.frame=0;
+    for(int attempt=0;!s.exhausted() && attempt<10000;attempt++){
+        auto previous=s.tick;
+        int count=std::lround(s.replayFrame()*20000);
+        if(attempt%7)s.tick+=std::min(64,count);
+        bool ready=s.acknowledgeFrame(previous);
+        if(ready)assert(s.tick==s.tape.frameEnds.at(s.frame-1));
+        else assert(s.tick<s.tape.frameEnds.at(s.frame));
+    }
+    assert(s.exhausted() && s.tick==244567 && s.failure.empty());
+    s.frame=0;s.tick=-1;
+    for(int i=0;i<30;++i){
+        s.replayFrame();
+        assert(!s.acknowledgeFrame(-1));
+    }
+    assert(s.frame==0 && !s.failure.empty());
+    s.tape.steps[40].dt*=.5f;
+    s.indexReplay();assert(!s.replayHz);
+    s.tape.steps[40].dt=1.f/20000;
+    s.queues[1]={{.001}};
+    s.indexReplay();assert(!s.replayHz);
+}
+void deferredClock(){
+    Session s;
+    s.rate=20000;s.tps=240;
+    for(int i=0;i<1200;++i)s.tape.tick(.00005f);
+    s.tape.frames={.02f,.02f,.02f};
+    s.tape.frameEnds={-1,399,799};
+    s.indexReplay();
+    assert(s.deferred && s.replayHz==20000);
+    assert((s.tape.frameEnds==std::vector<int>{399,799,1199}));
+    s.frame=0;s.tick=-1;
+    for(int i=0;i<3;++i){
+        int old=s.tick;
+        assert(s.replayFrame()==.02f);
+        assert(!s.exhausted());
+        s.tick+=400;
+        assert(s.acknowledgeFrame(old));
+    }
+    assert(s.exhausted());
+    s.mode=Mode::test;s.seen=1;
+    s.onCommand(.00005f);
+    assert(s.failure.empty() && s.tick==1199 && s.previousEnd==-2);
+    s.previousEnd=799;s.seen=0;s.onCommand(.00005f);
+    assert(!s.failure.empty());
+}
 void invalidData(){
     for(double hz:{6000.,50000.}){
         Session f;route(f);f.importRate=hz;
+        f.rate=int(hz);f.replayHz=hz;
         f.tape.frames={float(80.45/hz),float(79.55/hz)};
         f.tape.frameEnds={79,159};f.tick=-1;
         assert(f.replayFrame()==float(80/hz));
@@ -224,5 +285,7 @@ int main(){
     sim::transactions();
     sim::interruption();
     sim::bypassFrames();
+    sim::recordedBypass();
+    sim::deferredClock();
     sim::invalidData();
 }

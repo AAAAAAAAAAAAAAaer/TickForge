@@ -55,7 +55,46 @@ void Session::saveFrame(float dt) {
     tape.frames.push_back(dt);
 }
 
+void Session::indexReplay(){
+    replayHz=0;deferred=false;
+    if(rate<=240 || tape.frames.empty() || tape.steps.empty() || !queues.empty() ||
+       tape.frameEnds.size()!=tape.frames.size() ||
+       !std::is_sorted(tape.frameEnds.begin(),tape.frameEnds.end()))return;
+    // The target window is independent of the simulation clock. Manual
+    // recordings can use a bypass too, even when the target is 240 TPS.
+    auto dt=tape.steps.front().dt;
+    if(dt<=0 || std::any_of(tape.steps.begin(),tape.steps.end(),[dt](auto const& step){
+        return step.dt!=dt;
+    }))return;
+    if(tape.frameEnds.back()!=int(tape.steps.size())-1){
+        if(tape.frameEnds.front()!=-1 || tape.frameEnds.back()>=int(tape.steps.size()))return;
+        // A deferred scheduler runs physics after updateEditor returns.
+        // The first observation precedes tick zero and the last batch ends
+        // at stop. Align each update with its completed physics boundary.
+        std::rotate(tape.frameEnds.begin(),tape.frameEnds.begin()+1,tape.frameEnds.end());
+        tape.frameEnds.back()=int(tape.steps.size())-1;
+        deferred=true;
+    }
+    replayHz=importRate>0?importRate:(float(1./rate)==dt?double(rate):1./dt);
+}
+
+bool Session::acknowledgeFrame(int previousTick){
+    if(!replayHz || frame<=0 || frame>int(tape.frameEnds.size()) ||
+       failTick>=0 || !failure.empty())return true;
+    int target=tape.frameEnds[frame-1];
+    if(tick>previousTick || tick>=target)stalledFrames=0;
+    if(tick>=target)return true;
+    // Some bypasses cap work per redraw. Keep the unfinished boundary,
+    // yield to the outer scheduler, then request just the remaining ticks.
+    // No queued inputs are re-sent and no partial checkpoint is published.
+    --frame;
+    if(tick==previousTick && ++stalledFrames>=30)
+        failure=fmt::format("Physics stalled at F{} of {}. Check the TPS bypass.",tick+1,tape.steps.size());
+    return false;
+}
+
 bool Session::exhausted()const {
+    if(deferred && tick+1<expectedSteps() && frame==int(tape.frames.size()))return false;
     if(frame<int(tape.frames.size()))return false;
     // A fractional time accumulator can leave the final tick pending.
     // Allow exactly one more native update for that tick only.
@@ -80,18 +119,17 @@ float Session::replayFrame() {
     // tail. For fixed-rate imports target the recorded cumulative step
     // count, keeping queued substep timestamps on their native schedule.
     auto index=frame++;
-    if(importRate>240 && queues.empty() && !level->m_clickBetweenSteps &&
-       tape.frameEnds.size()==tape.frames.size()){
+    if(replayHz && tape.frameEnds.size()==tape.frames.size()){
         auto count=tape.frameEnds[index]-tick;
         if(count>0 && count<=int(tape.steps.size()))
-            return float(count/importRate);
+            return float(count/replayHz);
     }
     return tape.frames[index];
 }
 
 // Sample only while this editor owns an active recording or timing test.
 bool Session::live(GJBaseGameLayer* l)const {
-    return l==level && running && mode!=Mode::idle &&
+    return l==level && running && mode!=Mode::idle && !(mode==Mode::test && deferred && previousEnd==-2) &&
         l->m_playbackMode==PlaybackMode::Playing;
 }
 
@@ -160,7 +198,7 @@ void Session::launchMacro(Macro input) {
 }
 
 void Session::record() {
-    source={};importRate=0;importRateChecked=false;resetRepairs();resume.clear();
+    replayHz=0;deferred=false;source={};importRate=0;importRateChecked=false;resetRepairs();resume.clear();
     resume.failures=0;resume.count=resume.reused=0;
     trimmed=-1;readOnly=false;builtStamp=0;
     turbo=Mod::get()->getSettingValue<bool>("turbo");
@@ -200,7 +238,7 @@ void Session::begin() {
             if(turbo && reduce.pass==Pass::normal)log::info("Turbo checkpoint cache: {}",resume.enabled?"building":"full replay");
         }
         suggestion.reset();gates.reset();
-        frame=cursor=0;tick=-1;seen=0;failTick=-1;failure.clear();
+        previousEnd=-1;stalledFrames=0;frame=cursor=0;tick=-1;seen=0;failTick=-1;failure.clear();
         actions.reset(tape.inputs,trials.at(testIndex));
         auto t=trials.at(testIndex);
         auto phase=stage==Stage::diagnose?"Contact scan":stage==Stage::local?"Revalidate":stage==Stage::finalRun?"Final / damage ON":verifying?"Recheck":retried?"Repair":reduce.pass==Pass::reference?"Original group 1/3":reduce.pass==Pass::scan?
@@ -269,6 +307,9 @@ void Session::completeRecord() {
     }
     recordStamp=stamp();
     rate=tape.rate();
+    indexReplay();
+    log::info("Capture: {} ticks, {} editor updates, {} indexed, {} queued, fixed replay {} Hz",
+              tape.steps.size(),tape.frames.size(),tape.frameEnds.size(),queuedCount,replayHz);
     status=fmt::format("{:.2f}s   /   {}   /   {} observed TPS",tape.clock,pressCount(tape.presses()),rate);
     directPresses=int(std::count_if(tape.inputs.begin(),tape.inputs.end(),[](auto e){return e.direct && e.down;}));
     log::info("Captured {} direct player presses and {} total input events.",directPresses,tape.inputs.size());
@@ -332,6 +373,13 @@ void Session::onCommand(float dt) {
     }
     if(failTick>=0 || !failure.empty())return;
     if(tick+1>=int(tape.steps.size())){
+        // Echo can finish the remainder of its display batch after the
+        // recorded interval. Detach only at the NEXT command, after all
+        // final-tick collision callbacks, inputs and damage have run.
+        if(deferred && tick+1==int(tape.steps.size()) && (seen&1) && cursor==int(actions.size())){
+            previousEnd=-2;
+            return;
+        }
         failure="Extra physics steps at the end. Check the recorded rate.";
         return;
     }

@@ -308,6 +308,7 @@ struct Sheet final : Window {
     void setupResults(){
         auto layer=s->hazardLayer?fmt::format("   /   Layer {}",s->hazardLayer):std::string{};
         auto details=fmt::format("Group {}{}   /   {} TPS   /   1F = {:.6f} ms",s->group,layer,s->tps,1000.0/s->tps);
+        if(s->rate && s->rate!=s->tps)details=fmt::format("Group {}{}   /   {} TPS recorded   /   {} TPS target",s->group,layer,s->rate,s->tps);
         if(s->checks.size()>3 && s->reportReady)details=fmt::format("Group {}   /   {} TPS   /   {} resumes   /   {} ticks saved",s->group,s->tps,s->lastResumes,s->lastReused);
         label(m_mainLayer,details,
             173,190,.56f,muted,306);
@@ -366,7 +367,7 @@ struct Sheet final : Window {
         }
         setID("control-panel"_spr);
         label(m_mainLayer,"TickForge",26,254,.64f,gold,135,"bigFont.fnt",0);
-        label(m_mainLayer,"2.0.0-beta.1",166,254,.49f,muted,73);
+        label(m_mainLayer,"2.0.0-beta.2",166,254,.49f,muted,73);
         auto phase=stale?"Level changed":options?"Options":s->reportReady?"Verified":
             s->hasEdits()?"Needs check":s->tape.steps.empty()?"Capture":"Route ready";
         auto tint=stale?coral:!options && s->reportReady?aqua:sky;

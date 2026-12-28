@@ -102,12 +102,21 @@ void Session::afterReplay() {
         queueSpecial(Stage::diagnose,hit);return;
     }
     bool full=tick+1==int(tape.steps.size());
-    if(tick<0 || tick>=int(tape.steps.size()) || tick+1<expectedSteps() ||
-       (full && cursor!=int(actions.size())) ||
-       (!full && cursor<int(actions.size()) && actions[cursor].tick<=tick) ||
-       ((!refreshing || stage!=Stage::diagnose) && seen!=tape.steps[std::min(tick,int(tape.steps.size())-1)].mask) || !checksMade ||
-       (stage!=Stage::timing && stamp()!=builtStamp)){
-        failRun("Incomplete playback or changed level. No verified result.");return;
+    if(tick<0 || tick>=int(tape.steps.size()) || tick+1<expectedSteps()){
+        log::warn("Short replay: {} / {} ticks, {} / {} frames, {} / {} inputs, recorded {} TPS, target {} TPS",
+            tick+1,expectedSteps(),frame,tape.frames.size(),cursor,actions.size(),rate,tps);
+        failRun(fmt::format("Played {} of {} ticks. Check the {} TPS physics clock.",tick+1,expectedSteps(),rate));return;
+    }
+    if((full && cursor!=int(actions.size())) ||
+       (!full && cursor<int(actions.size()) && actions[cursor].tick<=tick)){
+        failRun(fmt::format("Missed input after {} of {} events. Check other bots.",cursor,actions.size()));return;
+    }
+    if((!refreshing || stage!=Stage::diagnose) && seen!=tape.steps[tick].mask){
+        failRun(fmt::format("Player count changed at F{}. Check dual settings.",tick));return;
+    }
+    if(!checksMade){failRun("No collision samples. Disable other collision overrides.");return;}
+    if(stage!=Stage::timing && stamp()!=builtStamp){
+        failRun("Level changed during playback. Run Check again.");return;
     }
     if(stage==Stage::timing){endTrial();return;}
     if(stage==Stage::diagnose){

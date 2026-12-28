@@ -2,13 +2,13 @@
   <img src="assets/tickforge.png" alt="TickForge logo" width="144" height="144">
 </p>
 
-# TickForge 2.0.0-beta.1
+# TickForge 2.0.0-beta.2
 
 By flawed · Geometry Dash 2.2091 · Geode 6.1.0 · Android ARM · Windows x64 · macOS
 
 ### Test the preview
 
-Quit Geometry Dash, back up your current TickForge packages outside the mods folder, and install only the package for your platform. Restart and check for version 2.0.0-beta.1 by flawed. Use a duplicate level with a dedicated, unused group. Start with a short recording on 32-bit devices.
+Quit Geometry Dash, back up your current TickForge packages outside the mods folder, and install only the package for your platform. Restart and check for version 2.0.0-beta.2 by flawed. Use a duplicate level with a dedicated, unused group. Start with a short recording on 32-bit devices.
 
 1. Record or import a route. Pick the correct starting position and match the recording physics.
 2. Run **Check** to scan the current level without editing. Review **Deaths** for diagnostic markers. Clear individual markers or all markers without deleting level objects.

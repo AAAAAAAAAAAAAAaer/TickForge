@@ -1,4 +1,4 @@
-# TickForge 2.0.0 beta 1
+# TickForge 2.0.0 beta 2
 By flawed
 
 ## Supported macros

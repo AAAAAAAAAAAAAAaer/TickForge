@@ -41,16 +41,20 @@ class $modify(TFPlaytest,LevelEditorLayer){
         if(!s->strictDamage()){s->failure="Noclip was enabled during verification.";return;}
         // Apply after the outer display scheduler has consumed its own delta.
         // Loading inside begin() lets the next display update alter m_extraDelta.
-        if(s->tick<0 && !s->frame)s->resumeTrial();
+        if(s->deferred && s->frame && s->acknowledgeFrame(s->previousEnd))s->cacheFrame();
+        if(s->tick<0 && !s->frame && !s->stalledFrames)s->resumeTrial();
         // Each iteration is a full, unmodified editor frame, even at 6000 TPS.
         replaySlice([&](ReplayBudget& budget){
             if(s!=tf::current || !s->live(this) || s->mode!=tf::Mode::test ||
                s->exhausted() || s->tick+1>=s->expectedSteps() ||
                !s->failure.empty() || s->failTick>=0 || s->ui->m_isPaused)return false;
             budget=replayBudget(s->turbo,s->tape,s->trials[s->testIndex],s->actions,s->cursor,s->tick);
+            int previousTick=s->tick;
+            s->previousEnd=previousTick;
             auto delta=s->replayFrame();
             LevelEditorLayer::updateEditor(delta);
-            if(s==tf::current && s->live(this))s->cacheFrame();
+            if(s!=tf::current || !s->live(this) || s->deferred || !s->acknowledgeFrame(previousTick))return false;
+            s->cacheFrame();
             return true;
         });
     }
@@ -120,6 +124,7 @@ class $modify(TFTicks,GJBaseGameLayer){
         if(!s || !s->live(this) || !(dt>0))
             return GJBaseGameLayer::processCommands(dt,half,last);
         s->onCommand(dt);
+        if(!s->live(this))return GJBaseGameLayer::processCommands(dt,half,last);
         if(s->importing && (s->tape.steps.size()==1 || s->tape.steps.size()==1000 || s->tape.steps.size()%500000==0))
             log::info("Capture step {} / dt {} / GD progress {} / {} inputs",s->tape.steps.size(),dt,m_gameState.m_currentProgress,s->macroAt);
         if(s->mode==tf::Mode::test && s->stage==tf::Session::Stage::timing && (s->testIndex==0 || s->resume.skipped) &&
