@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
       - name: Get verified Eclipse 1.10.2 headers
         shell: pwsh
         run: |
@@ -26,14 +29,13 @@ jobs:
             'config.hpp' = '16e03fa3f86a6a932d11a666d1f471bb4b749f99664f4be758d5fa636699f05a'
             'events.hpp' = 'f9e0c828ef4bad957c69e6b09d177fd3b118eb127e44131d3482e04b5ac7573b'
           }
-          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-          try {
-            foreach ($name in $hashes.Keys) {
-              $out = Join-Path $dir.FullName $name
-              [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($name), $out)
-              if ((Get-FileHash $out).Hash -ne $hashes[$name]) { throw "Unexpected Eclipse header $name" }
-            }
-          } finally { $archive.Dispose() }
+          python -m zipfile -l $zip | Select-String 'config.hpp|events.hpp'
+          python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2], ['config.hpp', 'events.hpp'])" $zip $dir.FullName
+          if ($LASTEXITCODE) { throw 'Could not unpack Eclipse headers' }
+          foreach ($name in $hashes.Keys) {
+            $out = Join-Path $dir.FullName $name
+            if ((Get-FileHash $out).Hash -ne $hashes[$name]) { throw "Unexpected Eclipse header $name" }
+          }
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
