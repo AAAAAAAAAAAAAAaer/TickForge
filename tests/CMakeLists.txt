@@ -1,5 +1,9 @@
 # Release builds still execute assertions, including checks with side effects.
-add_compile_options(-UNDEBUG -Wall -Wextra -Wpedantic)
+if(MSVC)
+    add_compile_options(/UNDEBUG /W4 /utf-8 /bigobj)
+else()
+    add_compile_options(-UNDEBUG -Wall -Wextra -Wpedantic)
+endif()
 include_directories(. fake ../core ../native ../src)
 list(TRANSFORM TICKFORGE_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/")
 add_library(sessions STATIC ${TICKFORGE_SOURCES} fake/Controls.cpp)

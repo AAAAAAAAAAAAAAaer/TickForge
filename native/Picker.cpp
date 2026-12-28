@@ -60,7 +60,7 @@ struct MacroPicker final : Window {
         session=s;setID("picker"_spr);
         label(m_mainLayer,"Eclipse replays",24,254,.62f,gold,204,"bigFont.fnt",0);
         label(m_mainLayer,"GDR2   /   newest first",395,254,.56f,muted,154,"chatFont.fnt",1);
-        auto dir=std::filesystem::path(geode::dirs::getModsSaveDir().string())/"eclipse.eclipse-menu"/"replays";
+        auto dir=std::filesystem::path(geode::dirs::getModsSaveDir().native())/"eclipse.eclipse-menu"/"replays";
         library.scan(dir);
         search=TextInput::create(455.f,"Search by filename","chatFont.fnt");
         search->setFontScale(.85f);search->setPlaceholderScale(.76f);search->setScale(.84f);search->setMaxCharCount(72);

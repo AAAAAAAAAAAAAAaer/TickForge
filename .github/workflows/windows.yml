@@ -1,0 +1,69 @@
+name: Windows x64
+on:
+  push:
+    branches: [main, windows-x64]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Get verified Eclipse 1.10.2 headers
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP eclipse.zip
+          Invoke-WebRequest 'https://api.geode-sdk.org/v1/mods/eclipse.eclipse-menu/versions/1.10.2/download' -OutFile $zip
+          $dir = New-Item -ItemType Directory -Path deps/eclipse.eclipse-menu -Force
+          $hashes = @{
+            'config.hpp' = '16e03fa3f86a6a932d11a666d1f471bb4b749f99664f4be758d5fa636699f05a'
+            'events.hpp' = 'f9e0c828ef4bad957c69e6b09d177fd3b118eb127e44131d3482e04b5ac7573b'
+          }
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            foreach ($name in $hashes.Keys) {
+              $out = Join-Path $dir.FullName $name
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($name), $out)
+              if ((Get-FileHash $out).Hash -ne $hashes[$name]) { throw "Unexpected Eclipse header $name" }
+            }
+          } finally { $archive.Dispose() }
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build Windows mod
+        id: mod
+        uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        with:
+          target: Win64
+          sdk: given
+          bindings-ref: bd19e9a8ae57080b58f9288e40c6cc75755e8356
+          configure-args: -DECLIPSE_HEADERS=deps
+      - name: Check package
+        shell: pwsh
+        run: |
+          $file = Join-Path '${{ steps.mod.outputs.build-output }}' tickforge.tickforge.geode
+          $package = [IO.Compression.ZipFile]::OpenRead($file)
+          try {
+            if (!$package.GetEntry('tickforge.tickforge.dll').Length) { throw 'Missing Windows DLL' }
+          } finally { $package.Dispose() }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TickForge-Windows-x64
+          path: ${{ steps.mod.outputs.build-output }}/tickforge.tickforge.geode
+          if-no-files-found: error
+  tests:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B checks -A x64 -DTICKFORGE_TESTS_ONLY=ON
+      - run: cmake --build checks --config Release --parallel 4
+      - run: ctest --test-dir checks -C Release --output-on-failure

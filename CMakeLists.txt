@@ -21,13 +21,18 @@ if(TICKFORGE_TESTS_ONLY)
     return()
 endif()
 
-if(NOT APPLE)
-    message(FATAL_ERROR "TickForge targets macOS. Use -DTICKFORGE_TESTS_ONLY=ON to run standalone tests.")
+if(NOT APPLE AND NOT (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8))
+    message(FATAL_ERROR "TickForge targets macOS and 64-bit Windows. Use -DTICKFORGE_TESTS_ONLY=ON to run standalone tests.")
 endif()
 if(NOT EXISTS "$ENV{GEODE_SDK}/CMakeLists.txt")
     message(FATAL_ERROR "Set GEODE_SDK to the Geode 6.1 SDK root.")
 endif()
-set(ECLIPSE_HEADERS "$ENV{HOME}/Library/Application Support/Steam/steamapps/common/Geometry Dash/Geometry Dash.app/Contents/geode/unzipped" CACHE PATH "Parent of eclipse.eclipse-menu/config.hpp")
+if(WIN32)
+    set(_eclipse_root "C:/Program Files (x86)/Steam/steamapps/common/Geometry Dash/geode/unzipped")
+else()
+    set(_eclipse_root "$ENV{HOME}/Library/Application Support/Steam/steamapps/common/Geometry Dash/Geometry Dash.app/Contents/geode/unzipped")
+endif()
+set(ECLIPSE_HEADERS "${_eclipse_root}" CACHE PATH "Parent of eclipse.eclipse-menu/config.hpp")
 if(NOT EXISTS "${ECLIPSE_HEADERS}/eclipse.eclipse-menu/config.hpp")
     message(FATAL_ERROR "Set ECLIPSE_HEADERS to the directory containing eclipse.eclipse-menu/config.hpp.")
 endif()
@@ -35,13 +40,22 @@ endif()
 add_library(TickForge SHARED main.cpp native/Editor.cpp native/Controls.cpp native/Picker.cpp ${TICKFORGE_SOURCES})
 target_include_directories(TickForge PRIVATE core native src)
 target_include_directories(TickForge SYSTEM PRIVATE "${ECLIPSE_HEADERS}")
-set_target_properties(TickForge PROPERTIES
-    BUILD_WITH_INSTALL_RPATH ON
-    INSTALL_RPATH "@executable_path/../Frameworks"
-)
+if(WIN32)
+    target_compile_definitions(TickForge PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(MSVC)
+        target_compile_options(TickForge PRIVATE /utf-8 /bigobj)
+    endif()
+else()
+    set_target_properties(TickForge PROPERTIES
+        BUILD_WITH_INSTALL_RPATH ON
+        INSTALL_RPATH "@executable_path/../Frameworks"
+    )
+endif()
 add_subdirectory("$ENV{GEODE_SDK}" "${CMAKE_CURRENT_BINARY_DIR}/geode")
 setup_geode_mod(TickForge DONT_INSTALL)
-add_custom_command(TARGET TickForge POST_BUILD
-    COMMAND /usr/bin/codesign --force --sign - --identifier tickforge.tickforge "$<TARGET_FILE:TickForge>"
-    COMMAND /usr/bin/codesign --verify --all-architectures --strict "$<TARGET_FILE:TickForge>"
-    VERBATIM)
+if(APPLE)
+    add_custom_command(TARGET TickForge POST_BUILD
+        COMMAND /usr/bin/codesign --force --sign - --identifier tickforge.tickforge "$<TARGET_FILE:TickForge>"
+        COMMAND /usr/bin/codesign --verify --all-architectures --strict "$<TARGET_FILE:TickForge>"
+        VERBATIM)
+endif()

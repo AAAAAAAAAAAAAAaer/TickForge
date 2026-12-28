@@ -1,4 +1,5 @@
 #include "Macro.hpp"
+#include "Library.hpp"
 #include "Timing.hpp"
 #include "Forge.hpp"
 #include <cassert>
@@ -38,6 +39,27 @@ static void parseTests(){
     std::vector<Event> want{{60,1,false,true,true},{100,1,true,true,true},{100,1,true,false,true},
                             {100,1,false,false,true},{200,1,true,true,true}};
     assert(m.events==want);
+
+    // Keep filesystem access native even when a Windows username or replay
+    // name cannot be represented in the active ANSI code page.
+    namespace fs=std::filesystem;
+    auto folder=fs::temp_directory_path()/fs::path(u8"TickForge 測試-");
+    folder+=std::to_string(std::random_device{}());
+    assert(fs::create_directory(folder));
+    auto replay=folder/u8"Δ 波.GDR2";
+    {
+        std::ofstream out(replay,std::ios::binary);
+        assert(out.write(dual.data(),dual.size()));
+    }
+    Library library;
+    library.scan(folder);
+    library.filter("波.gdr2");
+    assert(library.error.empty() && library.matches.size()==1);
+    auto const& entry=library.files[library.matches.front()];
+    assert(entry.name=="Δ 波.GDR2" && entry.path==replay);
+    assert(m.read(entry.path) && m.events==want);
+    assert(fs::remove(replay));
+    assert(fs::remove(folder));
     auto platform=header(6000,1)+var(3)+var(3)+var(5)+var(12)+var(15);
     assert(m.parse(platform) && m.rate==6000 && m.presses==2);
     assert(m.events[0].key==2 && !m.events[1].down && m.events[2].key==3);

@@ -31,7 +31,8 @@ struct Library {
         std::error_code ec;
         for(fs::directory_iterator it(folder,ec),end;!ec && it!=end;it.increment(ec)){
             auto path=it->path();
-            auto name=path.filename().string();
+            auto utf8=path.filename().u8string();
+            std::string name(reinterpret_cast<const char*>(utf8.data()),utf8.size());
             auto key=lowercase(name);
             if(!key.ends_with(".gdr2") && !key.ends_with(".gdr.json"))continue;
             std::error_code err;
