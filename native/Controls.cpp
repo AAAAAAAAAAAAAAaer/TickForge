@@ -85,7 +85,7 @@ struct Deaths final : Window {
 
 struct Sheet final : Window {
     Session* s=nullptr;
-    TextInput *group=nullptr,*rate=nullptr,*margin=nullptr;
+    TextInput *group=nullptr,*rate=nullptr,*margin=nullptr,*spacing=nullptr;
     CCLabelBMFont *note=nullptr,*scopeHint=nullptr,*counter=nullptr,*subtitle=nullptr;
     std::array<ReportRow,pageSize> rows{};
     std::array<Choice,3> modes{};
@@ -103,7 +103,7 @@ struct Sheet final : Window {
         auto input=TextInput::create(107.f,"-");
         input->setCommonFilter(CommonFilter::Uint);input->setMaxCharCount(digits);
         input->setString(value?std::to_string(value):"");input->setID(std::move(id));
-        input->setPosition({x,155});input->setScale(.79f);m_mainLayer->addChild(input,5);
+        input->setPosition({x,155});input->setScale(.76f);m_mainLayer->addChild(input,5);
         return input;
     }
     int value(TextInput* entry)const{
@@ -113,7 +113,7 @@ struct Sheet final : Window {
     }
     bool save(bool needsGroup=true){
         if(!valid())return false;
-        if(!rate)return true;
+        if(!rate)return true; // Results page. Settings were saved earlier.
         int g=value(group),t=value(rate);
         if((g<1 || g>9999) && (needsGroup || g || !group->getString().empty())){
             noteText("Enter a group from 1 to 9999 or use Free.",coral);return false;
@@ -125,19 +125,27 @@ struct Sheet final : Window {
         if(!distance){
             noteText("Spike margin must be 0 to 30, with up to 3 decimals.",coral);return false;
         }
-        bool changed=s->tps!=t || s->routeOnly!=only || s->releases!=includeUp ||
+        int gap=value(spacing);
+        if(gap<minSpacing || gap>maxSpacing){
+            noteText(fmt::format("Spacing must be {} to {} percent of the player size.",minSpacing,maxSpacing),coral);return false;
+        }
+        bool changed=s->tps!=t || s->spikeSpacing!=gap || s->routeOnly!=only || s->releases!=includeUp ||
             s->spikeMargin!=*distance || (!s->hasEdits() && s->group!=g);
         if(!s->hasEdits())s->group=g;
         if(changed)s->resume.clear();
         if(s->reportReady && changed){
             s->reportReady=s->hasBaseline=false;s->windows.clear();
-            s->status="Test settings changed. Recheck this route.";
+            s->status="Settings changed. Press Buff to apply them.";
         }
         s->tps=t;s->routeOnly=only;s->releases=includeUp;
         auto mod=Mod::get();
         if(s->spikeMargin!=*distance){
             s->spikeMargin=*distance;
             mod->setSettingValue<double>("spike-margin",*distance/1000.);
+        }
+        if(s->spikeSpacing!=gap){
+            s->spikeSpacing=gap;
+            mod->setSettingValue<int64_t>("spike-spacing",gap);
         }
         mod->setSavedValue("tps",t);
         mod->setSavedValue("releases",includeUp);
@@ -146,7 +154,8 @@ struct Sheet final : Window {
     }
     void apply(CCObject*){
         if(!save(false))return;
-        noteText(fmt::format("Saved. Spike margin is {:.3f} editor units.",s->spikeMargin/1000.),aqua);
+        noteText(fmt::format("Saved. Margin {:.3f} units, spacing {}%.{}",s->spikeMargin/1000.,s->spikeSpacing,
+            s->spikeSpacing>95?" The player may fit through the gaps.":""),s->spikeSpacing>95?gold:aqua);
     }
     void updateScope(){
         int active=only?2:includeUp?1:0;
@@ -184,20 +193,15 @@ struct Sheet final : Window {
         auto owner=s;onClose(nullptr);pickMacro(owner);
     }
     void build(CCObject*){
-        if(!save() || stale || s->hasEdits())return;
-        if(!s->prime() || (!s->repairOnly && !s->build())){noteText(s->status,coral);return;}
-        auto owner=s;
-        onClose(nullptr);owner->startBuff();
+        if(!save())return;
+        if(!s->buff()){noteText(s->status,coral);return;}
+        onClose(nullptr);
     }
-    void resetMargin(CCObject*){
+    void resetField(CCObject* sender){
         if(!valid() || !margin)return;
-        margin->setString(fmt::format("{:.3f}",defaultMargin/1000.));
-        if(s->spikeMargin!=defaultMargin){
-            s->spikeMargin=defaultMargin;
-            Mod::get()->setSettingValue<double>("spike-margin",defaultMargin/1000.);
-            s->resume.clear();s->reportReady=s->hasBaseline=false;s->windows.clear();
-        }
-        noteText("Spike margin reset to 0.013 editor units.",aqua);
+        if(static_cast<CCNode*>(sender)->getID()=="reset-spacing"_spr)spacing->setString(std::to_string(defaultSpacing));
+        else margin->setString(fmt::format("{:.3f}",defaultMargin/1000.));
+        apply(nullptr);
     }
     void deaths(CCObject*){
         if(!valid())return;
@@ -230,8 +234,9 @@ struct Sheet final : Window {
     }
     void help(CCObject*){
         auto guide="Import <cy>Echo (.echo, .echo.json)</c>, <cy>Silicate (.slc)</c> or <cy>Eclipse (.gdr2)</c>. "
-            "Spike margin sets the gap from the recorded hitbox. Reset restores 0.013 units.\n\n"
-            "Check scans without edits. Buff adds spikes. Recheck can adjust hidden spikes in the selected group. "
+            "Spike margin sets the gap from the recorded hitbox.\n\n"
+            "<cy>Buff</c> runs everything: it scans the route, places spikes, times every click, repairs and verifies. "
+            "Spacing sets the gap between spikes. Check scans without edits. "
             "Use a dedicated group on a copy. Stop keeps edits. Undo reverses changes. "
             "1F means both adjacent shifts and a skipped press failed.";
         FLAlertLayer::create(nullptr,"TickForge",guide,"OK",nullptr,368.f)->show();
@@ -240,23 +245,26 @@ struct Sheet final : Window {
     void setupFields(){
         bool edited=s->hasEdits();
         bool empty=s->tape.steps.empty();
-        for(int i=0;i<3;++i){
-            float x=79+130*i;
-            band(x,156,124,80);
-            label(m_mainLayer,i==0?"Group ID":i==1?"Target TPS":"Spike margin",x,183,.37f,sky,112,"bigFont.fnt");
+        constexpr float column[]{63,160.3f,257.7f,355};
+        const char* names[]{"Group ID","Target TPS","Spike margin","Spacing %"};
+        for(int i=0;i<4;++i){
+            band(column[i],156,93,80);
+            label(m_mainLayer,names[i],column[i],183,.34f,sky,84,"bigFont.fnt");
         }
-        group=number("group"_spr,s->group,79,4);
+        group=number("group"_spr,s->group,column[0],4);
         group->setEnabled(!edited);
-        rate=number("rate"_spr,s->tps,209,6);
-        margin=number("spike-margin"_spr,0,339,6);
+        rate=number("rate"_spr,s->tps,column[1],6);
+        margin=number("spike-margin"_spr,0,column[2],6);
         margin->setCommonFilter(CommonFilter::UFloat);
         margin->setString(fmt::format("{:.3f}",s->spikeMargin/1000.));
-        if(!edited)choice("free"_spr,"Free group",79,129,103,19,menu_selector(Sheet::chooseFree),slate,aqua,.58f);
-        else label(m_mainLayer,"In use",79,129,.56f,muted,84);
-        auto matchButton=choice("match"_spr,"Match",209,129,103,19,menu_selector(Sheet::match),slate,aqua,.58f);
+        spacing=number("spike-spacing"_spr,s->spikeSpacing,column[3],3);
+        if(!edited)choice("free"_spr,"Free group",column[0],129,81,19,menu_selector(Sheet::chooseFree),slate,aqua,.58f);
+        else label(m_mainLayer,"In use",column[0],129,.56f,muted,84);
+        auto matchButton=choice("match"_spr,"Match",column[1],129,81,19,menu_selector(Sheet::match),slate,aqua,.58f);
         matchButton.enable(s->rate>0 && !stale);
-        choice("reset-margin"_spr,"Reset",310,129,51,19,menu_selector(Sheet::resetMargin),slate,gold,.57f);
-        choice("apply"_spr,"Apply",367,129,51,19,menu_selector(Sheet::apply),slate,aqua,.58f);
+        choice("reset-margin"_spr,"Reset",column[2],129,81,19,menu_selector(Sheet::resetField),slate,gold,.57f);
+        choice("reset-spacing"_spr,"Reset",334,129,39,19,menu_selector(Sheet::resetField),slate,gold,.57f);
+        choice("apply"_spr,"Apply",376,129,39,19,menu_selector(Sheet::apply),slate,aqua,.57f);
         band(209,87,385,47);
         modes[0]=choice("presses"_spr,"Presses",84,96,120,21,menu_selector(Sheet::selectScope));
         modes[1]=choice("both"_spr,"Presses + releases",209,96,120,21,menu_selector(Sheet::selectScope));
@@ -264,8 +272,8 @@ struct Sheet final : Window {
         scopeHint=label(m_mainLayer,"",209,74,.54f,pale,360);
         updateScope();
         auto guide=empty?"Import Echo (.echo), Silicate (.slc) or Eclipse (.gdr2).":
-            stale?"Level changed. Check scans the new route. Recheck can repair spikes.":
-            "Check scans only. Recheck can move spikes in the selected group.";
+            stale?"Level changed. Buff scans the new route, then rebuilds the spikes.":
+            "Buff does everything in one press. Check only scans.";
         label(m_mainLayer,guide,209,53,.53f,gold,382);
         if(empty){
             action("record"_spr,"Record",117,28,161,menu_selector(Sheet::capture));
@@ -277,8 +285,7 @@ struct Sheet final : Window {
             choice("trim"_spr,"Trim",165,28,45,25,menu_selector(Sheet::trim),slate,gold).enable(!stale);
             choice("check"_spr,"Check",221,28,57,25,menu_selector(Sheet::check),slate,aqua);
             choice("recheck"_spr,"Recheck",289,28,68,25,menu_selector(Sheet::check),slate,gold);
-            if(!edited)choice("build"_spr,"Buff",365,28,70,25,menu_selector(Sheet::build),aqua,ink).enable(!stale);
-            else choice("record"_spr,"Record",365,28,70,25,menu_selector(Sheet::capture));
+            choice("build"_spr,"Buff",365,28,70,25,menu_selector(Sheet::build),aqua,ink);
         }
     }
     void updateRows(){
@@ -301,7 +308,7 @@ struct Sheet final : Window {
     void copyReport(CCObject*){
         if(!valid())return;
         auto csv=s->reportCSV();
-        if(csv.empty()){noteText("No current timing report. Run Recheck first.",coral);return;}
+        if(csv.empty()){noteText("No current timing report. Press Buff first.",coral);return;}
         if(geode::utils::clipboard::write(csv))noteText("Timing CSV copied. Paste into a spreadsheet.",aqua);
         else noteText("Clipboard unavailable. Try again.",coral);
     }
@@ -343,18 +350,19 @@ struct Sheet final : Window {
             auto headline=s->reportReady?"Route verified":"No verified result";
             auto info=s->reportReady?
                 (s->routeOnly?"Timing tests were off. Use Options to check presses.":"No inputs were selected for timing checks."):
-                (stale?"Run Check to measure the edited route.":"Use Check to scan without editing the level.");
+                "Press Buff to run the whole cycle again.";
             label(m_mainLayer,headline,209,149,.49f,s->reportReady?aqua:gold,346,"bigFont.fnt");
             label(m_mainLayer,info,209,124,.61f,pale,354);
             label(m_mainLayer,fmt::format("{} ticks   /   {:.3f} seconds   /   {}",s->tape.steps.size(),
                 s->tape.clock,pressCount(s->tape.presses())),209,100,.59f,muted,353);
             label(m_mainLayer,"Use Undo in the editor to reverse changes.",209,58,.52f,muted,360);
         }
-        choice("record"_spr,"New route",54,28,75,26,menu_selector(Sheet::capture));
-        choice("import"_spr,"Import",130,28,67,26,menu_selector(Sheet::pick));
-        choice("options"_spr,"Options",204,28,70,26,menu_selector(Sheet::showOther));
-        choice("check"_spr,"Check",276,28,64,26,menu_selector(Sheet::check),slate,aqua);
-        choice("recheck"_spr,"Recheck",357,28,88,26,menu_selector(Sheet::check),aqua,ink);
+        choice("record"_spr,"New route",50.5f,28,68,26,menu_selector(Sheet::capture));
+        choice("import"_spr,"Import",117,28,56,26,menu_selector(Sheet::pick));
+        choice("options"_spr,"Options",179.6f,28,60,26,menu_selector(Sheet::showOther));
+        choice("check"_spr,"Check",240.2f,28,52,26,menu_selector(Sheet::check),slate,aqua);
+        choice("recheck"_spr,"Recheck",304.8f,28,68,26,menu_selector(Sheet::check),slate,gold);
+        choice("build"_spr,"Buff",372.4f,28,58,26,menu_selector(Sheet::build),aqua,ink);
     }
     bool setup(Session* owner,bool options=false){
         if(!initWindow(418,278))return false;
@@ -363,11 +371,11 @@ struct Sheet final : Window {
         stale=!s->tape.steps.empty() && snapshot && snapshot!=s->stamp();
         if(stale){
             s->reportReady=s->hasBaseline=false;s->windows.clear();
-            s->status="Level changed. Run Check to refresh the route.";
+            s->status="Level changed. Press Buff to rescan and rebuild.";
         }
         setID("control-panel"_spr);
         label(m_mainLayer,"TickForge",26,254,.64f,gold,135,"bigFont.fnt",0);
-        label(m_mainLayer,"2.0.0-beta.2",166,254,.49f,muted,73);
+        label(m_mainLayer,Mod::get()->getVersion().toNonVString(),166,254,.49f,muted,73);
         auto phase=stale?"Level changed":options?"Options":s->reportReady?"Verified":
             s->hasEdits()?"Needs check":s->tape.steps.empty()?"Capture":"Route ready";
         auto tint=stale?coral:!options && s->reportReady?aqua:sky;

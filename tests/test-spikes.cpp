@@ -52,46 +52,6 @@ void recoveryTests(){
         q.suggestion=Spot{122,204};assert(!q.tighten());
     }
 }
-void replacementTests(){
-    for(int fault=0;fault<=4;fault++){
-        Session s;
-        auto outside=s.ed.createObject(8,{100,350},true);
-        s.group=outside->group=7;
-        load(s,3200,700);
-        s.original=std::make_unique<Guard>();assert(s.original->protect(s.tape));
-        s.shape=*s.measure();
-        std::vector<Spot> dims(3,{10,10});
-        assert(s.place({{89.4f,350},{100,350},{110.6f,350}},&dims));
-        auto items=s.batch->m_objects;
-        auto middle=static_cast<GameObject*>(items->objectAtIndex(1));
-        s.suggestion=Spot{fault==3?103.f:100.1f,350.05f};
-        assert(s.tighten());
-        auto repair=static_cast<GameObject*>(items->lastObject());
-        s.guarded=true;s.makeTrials();s.checks.front().early=Result::blocked;
-        s.planReplacements();
-        if(fault==3){assert(!s.member.contains(middle));continue;}
-        assert(s.member.size()==1 && s.member.contains(middle));
-        std::vector<GameObject*> objects{outside,middle,repair};
-        int n=3;
-        if(fault!=4){
-            s.maskCandidates(objects,n,0);
-            assert(n==2 && objects[0]==outside && objects[1]==repair);
-        }
-        if(fault==1){
-            s.testIndex=1;s.protectRequired(false);
-            assert(s.repeatCleanup() && !s.reduce.existing && s.commitReplacements()==0);
-        }else{
-            if(fault==2)middle->group=9;
-            assert(s.commitReplacements()==(fault?-1:1));
-        }
-        assert(outside->present && repair->present && middle->present==bool(fault));
-        assert(s.ed.history.count()==1 && int(items->count())==s.placed && s.ed.live==s.placed+1);
-        for(auto o:items->items)assert(static_cast<GameObject*>(o)->present);
-        s.removeBatch(items);
-        assert(s.ed.live==1 && outside->present);
-    }
-    std::cout<<"Repair cleanup: spacing, skip protection, live validation, undo and unrelated objects passed."<<std::endl;
-}
 void layerTests(){
     Session s;
     auto& ed=s.ed;
@@ -180,7 +140,6 @@ void simulate(int count,int fault){
 }
 int main(){
     sim::recoveryTests();
-    sim::replacementTests();
     sim::layerTests();
     sim::simulate(800,1);
     sim::simulate(800,2);

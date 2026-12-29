@@ -4,6 +4,8 @@
 #include <cassert>
 #include <memory>
 #include <iostream>
+#include <format>
+namespace fmt=std;
 namespace geode {
 template<class T> using Ref=T*;
 namespace cast {template<class T,class U>T typeinfo_cast(U* u){return dynamic_cast<T>(u);}}
@@ -25,7 +27,11 @@ struct GameObject{
     GameObjectType m_objectType=GameObjectType::Portal;
 };
 struct EnhancedGameObject:GameObject{bool m_hasCustomAnimation{},m_hasCustomRotation{};bool m_activated{},m_activatedByPlayer1{},m_activatedByPlayer2{};};
-struct EffectGameObject:EnhancedGameObject{int m_targetGroupID=1;};
+struct EffectGameObject:EnhancedGameObject{int m_targetGroupID=1;bool m_isTouchTriggered{},m_isSpawnTriggered{};};
+enum class GameOptionsSetting{Off=-1,Disabled=0,On=1};
+struct GameOptionsTrigger:EffectGameObject{
+    GameOptionsSetting m_unlinkDualGravity{},m_disableP1Controls{},m_disableP2Controls{},m_boostSlide{};
+};
 struct EffectManagerState{int trigger{};};
 struct Manager{
     int trigger=0;
@@ -80,6 +86,9 @@ struct LevelEditorLayer{
     std::vector<int> m_queuedButtons;
 };
 #include "NativeResume.hpp"
+#include <random>
+#include <string>
+#include <cmath>
 using namespace tf;
 int main(){
     LevelEditorLayer l;PlayerObject p;EnhancedGameObject portal;Array a{{&portal}};
@@ -115,8 +124,50 @@ int main(){
     assert(cache.restore(&l,tape,jobs[1],shifted(tape.inputs,jobs[1]),b));
     for(int i=b.tick+1;i<414;++i)step(i);
     p.m_holdingButtons[1]=false;assert(!cache.check(&l,414));
-    portal.m_isTrigger=true;cache.prepare(&l,tape,240,true,jobs);
-    assert(!cache.enabled && cache.saved.empty());
+    // An unsupported trigger ends the save states there. Earlier ones still work.
+    portal.m_isTrigger=true;portal.m_positionX=390;
+    cache.prepare(&l,tape,240,true,jobs);assert(cache.enabled && cache.layout.limitX==300);
+    p={};l.m_gameState={};portal.m_activatedByPlayer1=false;
+    for(int i=0;i<500;++i){step(i);if(i%4==3)cache.capture(&l,{i,(i+1)/4,int(i>=10)+int(i>=415)});}
+    assert(!cache.saved.empty() && cache.plan.points.back().tick<300);
+    assert(cache.restore(&l,tape,jobs[1],shifted(tape.inputs,jobs[1]),b) && b.tick<300);
+    // Appending a timing spike keeps them. Losing a watched object does not.
+    GameObject spike;a.v.push_back(&spike);
+    assert(!cache.restore(&l,tape,jobs[1],shifted(tape.inputs,jobs[1]),b));
+    cache.rebase(&l);assert(cache.restore(&l,tape,jobs[1],shifted(tape.inputs,jobs[1]),b));
+    a.v.pop_back();cache.rebase(&l);
+    // Back in the original state after the changed input means it survived.
+    {
+        auto at=std::lower_bound(cache.targets.begin(),cache.targets.end(),439)-cache.targets.begin();
+        auto& want=cache.states[at];
+        p.m_position={want.player.x,want.player.y};p.m_yVelocity=want.player.vy;p.m_holdingButtons[1]=false;
+        l.m_gameState.m_levelTime=want.clock;l.m_gameState.m_currentProgress=want.progress;
+        l.m_clicks=want.clicks+1;p.m_lastJumpTime=9;p.rotation=45;
+        assert(cache.targets[at]==439);
+        assert(cache.rejoins(&l,439,416) && !cache.rejoins(&l,439,439) && !cache.rejoins(&l,438,416));
+        p.m_yVelocity+=.01;assert(!cache.rejoins(&l,439,416));
+        p.m_yVelocity=want.player.vy;p.m_holdingButtons[1]=true;assert(!cache.rejoins(&l,439,416));
+        l.m_clicks=0;
+    }
+    // A camera trigger is harmless, so nothing is cut off.
+    portal.m_objectID=1913;cache.prepare(&l,tape,240,true,jobs);
+    assert(cache.enabled && std::isinf(cache.layout.limitX));
+    portal.m_objectID=0;portal.m_positionX=0;
+    // Touch-only blocks and an Options trigger that unlinks dual gravity too.
+    // Boost slides live on the player, so that option ends the save states.
+    {
+        EnhancedGameObject block;block.m_objectType=GameObjectType::Modifier;
+        GameOptionsTrigger options;options.m_objectID=2899;options.m_isTrigger=true;options.m_positionX=285;
+        options.m_unlinkDualGravity=GameOptionsSetting::On;
+        Array level{{&options,&block}};l.m_objects=&level;
+        for(int id:{1755,1813,1829,1859,2866}){
+            block.m_objectID=id;cache.prepare(&l,tape,240,true,jobs);
+            assert(cache.enabled && std::isinf(cache.layout.limitX) && cache.limits().empty());
+        }
+        options.m_boostSlide=GameOptionsSetting::On;cache.prepare(&l,tape,240,true,jobs);
+        assert(cache.layout.limitX==195 && cache.limits()==". They end at x 195 because of object 2899");
+        l.m_objects=&a;
+    }
     portal.m_isTrigger=false;cache.prepare(&l,tape,240,false,jobs);assert(!cache.enabled);
     // 4 substeps per update, two players, a move trigger, portal and RNG.
     PlayerObject q;l.m_player2=&q;l.m_gameState.m_isDualMode=true;
@@ -154,6 +205,63 @@ int main(){
     block.m_positionX=0;block.m_uniqueID++;
     assert(!cache.restore(&l,tape,jobs[1],shifted(tape.inputs,jobs[1]),b));
     cache.clear();assert(!cache.enabled && cache.saved.empty());
+    // Echo: batch sizes follow the wall clock, so they differ on every run and
+    // GD's leftover time differs with them. Save states still have to resume.
+    for(bool outer:{true,false}){
+        PlayerObject one;LevelEditorLayer e;Array none;
+        e.m_player1=&one;e.m_objects=&none;
+        Tape fast;const int n=60000;
+        for(int i=0;i<n;++i)fast.tick(1.f/20000);
+        std::vector<Trial> tests{{}};
+        for(int i=0;i<40;++i){
+            int at=1500+i*1400;
+            fast.inputs.push_back({at,1,true,true});fast.inputs.push_back({at+500,1,true,false});
+            for(int side:{-1,0,1})tests.push_back({i*2,at+side*83,side,1,i});
+        }
+        tests.push_back({});
+        NativeResume cache;cache.outerClock=outer;
+        cache.prepare(&e,fast,20000,true,tests);assert(cache.enabled);
+        std::mt19937 rng(7);
+        int tick=-1,cursor=0,frame=0;
+        auto actions=fast.inputs;
+        bool good=true;
+        auto batch=[&]{
+            // 5 to 30 ms of physics per redraw.
+            int count=100+int(rng()%500);
+            double total=e.m_extraDelta+count/20000.;
+            e.m_extraDelta=total-std::round(total*240)/240;
+            for(int i=0;i<count && tick+1<n;++i){
+                ++tick;
+                good=good && cache.check(&e,tick);
+                bool change=false;
+                while(cursor<int(actions.size()) && actions[cursor].tick==tick){
+                    one.m_holdingButtons[1]=actions[cursor++].down;change=true;
+                }
+                if(change)good=good && cache.measured(&e,tick,cursor);
+                one.m_position.x+=1;one.m_yVelocity+=one.m_holdingButtons[1]?.5:-.25;
+            }
+            ++frame;return count;
+        };
+        while(tick+1<n){int count=batch();if(tick+1<n)cache.capture(&e,{tick,frame,cursor},2*count);}
+        assert(good && !cache.saved.empty());
+        uint64_t lead=0;
+        for(int k=1;k+1<int(tests.size());++k){
+            auto job=tests[k];int branch=ResumePlan::branch(fast,job);
+            actions=shifted(fast.inputs,job);
+            one={};e.m_gameState={};
+            Boundary b{};assert(cache.restore(&e,fast,job,actions,b));
+            assert(b.tick<branch && one.m_position.x==b.tick+1);
+            lead+=branch-b.tick;
+            tick=b.tick;cursor=b.cursor;good=true;
+            while(tick<branch)batch();
+            if(!outer)break;
+            assert(good && cache.checkAt==-1);
+        }
+        // Without the outer clock rule, leftover time alone rejected them.
+        if(!outer){assert(!good && std::string(cache.why)=="leftover time");continue;}
+        std::cout<<"Echo batches: "<<cache.saved.size()<<" save states, "<<lead/(tests.size()-2)<<" steps before each change\n";
+        assert(lead/(tests.size()-2)<1300);
+    }
     // Bounded storage for a dense 60k-command tape.
     Tape many;std::vector<int> targets;
     for(int i=0;i<60000;i++){

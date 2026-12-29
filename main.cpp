@@ -17,8 +17,9 @@ class $modify(TFEditor,EditorUI){
 class $modify(TFPlaytest,LevelEditorLayer){
     void onStopPlaytest(){
         auto s=tf::current;
+        bool died=m_player1->m_maybeIsColliding || (m_gameState.m_isDualMode && m_player2->m_maybeIsColliding);
         LevelEditorLayer::onStopPlaytest();
-        if(s && s==tf::current && s->level==this)s->manualStop();
+        if(s && s==tf::current && s->level==this)s->manualStop(died);
     }
     void playerTookDamage(PlayerObject* p){
         if(auto s=tf::current;s && s->live(this)){
@@ -33,27 +34,33 @@ class $modify(TFPlaytest,LevelEditorLayer){
         if(s->mode==tf::Mode::record){
             if(s->importing)m_queuedButtons.clear();
             s->saveFrame(dt);
+            s->updating=true;
             LevelEditorLayer::updateEditor(dt);
+            s->updating=false;
             if(s==tf::current && s->live(this) && !s->invalid && !s->damaged)
                 s->tape.frameEnds.push_back(int(s->tape.steps.size())-1);
             return;
         }
         if(!s->strictDamage()){s->failure="Noclip was enabled during verification.";return;}
+        // The bypass runs the physics. TFTicks::update drives it.
+        if(s->deferred){
+            if(!s->stalled())LevelEditorLayer::updateEditor(dt);
+            return;
+        }
         // Apply after the outer display scheduler has consumed its own delta.
         // Loading inside begin() lets the next display update alter m_extraDelta.
-        if(s->deferred && s->frame && s->acknowledgeFrame(s->previousEnd))s->cacheFrame();
         if(s->tick<0 && !s->frame && !s->stalledFrames)s->resumeTrial();
         // Each iteration is a full, unmodified editor frame, even at 6000 TPS.
         replaySlice([&](ReplayBudget& budget){
             if(s!=tf::current || !s->live(this) || s->mode!=tf::Mode::test ||
                s->exhausted() || s->tick+1>=s->expectedSteps() ||
                !s->failure.empty() || s->failTick>=0 || s->ui->m_isPaused)return false;
+            if(s->rejoined)return false;
             budget=replayBudget(s->turbo,s->tape,s->trials[s->testIndex],s->actions,s->cursor,s->tick);
             int previousTick=s->tick;
-            s->previousEnd=previousTick;
             auto delta=s->replayFrame();
             LevelEditorLayer::updateEditor(delta);
-            if(s!=tf::current || !s->live(this) || s->deferred || !s->acknowledgeFrame(previousTick))return false;
+            if(s!=tf::current || !s->live(this) || !s->acknowledgeFrame(previousTick))return false;
             s->cacheFrame();
             return true;
         });
@@ -83,10 +90,24 @@ class $modify(TFPlayerInput,PlayerObject){
 };
 class $modify(TFTicks,GJBaseGameLayer){
     static void onModify(auto& self){
+        // Inside every TPS bypass, so a repeated batch keeps its step count.
+        (void)self.setHookPriority("GJBaseGameLayer::update",Priority::VeryLate);
+        (void)self.setHookPriorityAfter("GJBaseGameLayer::update","decks.echo");
+        (void)self.setHookPriorityAfter("GJBaseGameLayer::update","eclipse.eclipse-menu");
         (void)self.setHookPriority("GJBaseGameLayer::checkCollisions",Priority::VeryLate);
         (void)self.setHookPriority("GJBaseGameLayer::processQueuedButtons",Priority::VeryEarly);
         (void)self.setHookPriorityBefore("GJBaseGameLayer::processQueuedButtons","eclipse.eclipse-menu");
         (void)self.setHookPriorityAfter("GJBaseGameLayer::handleButton","eclipse.eclipse-menu");
+    }
+    void update(float dt){
+        auto s=tf::current;
+        if(!s || !s->live(this) || s->mode!=tf::Mode::test || !s->deferred)return GJBaseGameLayer::update(dt);
+        if(!s->strictDamage()){s->failure="Noclip was enabled during verification.";return;}
+        // A bypass may send several small batches per redraw. One slice is enough.
+        auto redraw=CCDirector::get()->getTotalFrames();
+        if(redraw==s->redraw)return;
+        s->redraw=redraw;
+        s->drive([&]{GJBaseGameLayer::update(dt);});
     }
     void processQueuedButtons(float dt,bool clear){
         auto s=tf::current;
@@ -130,6 +151,12 @@ class $modify(TFTicks,GJBaseGameLayer){
         if(s->mode==tf::Mode::test && s->stage==tf::Session::Stage::timing && (s->testIndex==0 || s->resume.skipped) &&
            s->failure.empty() && s->failTick<0 && !s->resume.check(s->level,s->tick))
             s->failure="Checkpoint input state changed.";
+        if(s->mode==tf::Mode::test && s->stage==tf::Session::Stage::timing && s->reduce.pass==Pass::normal &&
+           s->failure.empty() && s->failTick<0 && !s->rejoined){
+            auto const& job=s->trials[s->testIndex];
+            if(job.which>=0 && s->resume.rejoins(s->level,s->tick,std::max(job.at,s->tape.inputs[job.which].tick)))
+                s->rejoined=true;
+        }
         GJBaseGameLayer::processCommands(dt,half,last);
         if(s!=tf::current || !s->live(this))return;
         if(s->importing)s->importDue();
@@ -141,11 +168,17 @@ class $modify(TFTicks,GJBaseGameLayer){
                 s->failure="Checkpoint command state changed.";
         }
     }
+    CCArray* damagingObjectsInRect(CCRect area,bool enabled){
+        auto found=GJBaseGameLayer::damagingObjectsInRect(area,enabled);
+        auto s=tf::current;
+        if(!s || !s->live(this))return found;
+        return s->filterBeam(found,{area.origin.x,area.origin.y,
+            area.origin.x+area.size.width,area.origin.y+area.size.height});
+    }
     void collisionCheckObjects(PlayerObject* p,std::vector<GameObject*>* objects,int count,float dt){
         auto s=tf::current;
         bool watch=s && s->collecting==p;
-        bool mask=s && s->reduce.existing && (s->reduce.pass==Pass::scan ||
-            s->reduce.pass==Pass::verify || (s->verifying && s->reduce.pass==Pass::normal));
+        bool mask=s && s->reduce.existing && (s->reduce.pass==Pass::scan || s->reduce.pass==Pass::verify);
         if(!s || (!watch && !mask) || !s->live(this) || (p!=m_player1 && p!=m_player2))
             return GJBaseGameLayer::collisionCheckObjects(p,objects,count,dt);
         int first=m_hazardCollisionObjectsCount;
@@ -169,13 +202,19 @@ class $modify(TFTicks,GJBaseGameLayer){
         m_ignoreDamage=layerIgnore;p->m_ignoreDamage=playerIgnore;
         if(s==tf::current && s->live(this)){
             if(watch)s->finishContacts(p);
-            if(watch && (hit==1 || p->m_isDead) && (s->mode!=tf::Mode::record || !s->damaged))
+            // Despite its name this field is GD's death mark. A crush into a block
+            // sets nothing else, and GD stops the playtest after the batch.
+            bool crushed=p->m_maybeIsColliding;
+            if(crushed && s->mode==tf::Mode::record)s->crush();
+            crushed=crushed && s->mode==tf::Mode::test;
+            if(watch && (hit==1 || p->m_isDead || crushed) && (s->mode!=tf::Mode::record || !s->damaged))
                 log::info("GD hit P{} at ({},{}) / {} candidates / {} solids / hit {} dead {}",player+1,before.x(),before.y(),s->candidates.size(),m_solidCollisionObjectsCount,hit,p->m_isDead);
             if(bypass && s->mode==tf::Mode::test)s->failure="External damage bypass detected. No verified result.";
-            if((hit==1 || p->m_isDead) && s->recover(p)){
-                p->m_isDead=false;hit=0;
+            if((hit==1 || p->m_isDead || crushed) && s->recover(p)){
+                if(crushed)p->m_maybeIsColliding=false;
+                p->m_isDead=crushed=false;hit=0;
             }
-            s->collision(player,before,tf::rect(p),hit==1 || p->m_isDead);
+            s->collision(player,before,tf::rect(p),hit==1 || p->m_isDead || crushed);
         }
         return hit;
     }

@@ -23,8 +23,8 @@ inline std::vector<Timing> timings(std::vector<Event> const& inputs){
     }
     return result;
 }
-// A move has to land on an actual physics boundary. Never round a
-// fractional-tick move into a different input and count it as verified.
+// A move has to land on an actual physics boundary. Never round a move up past
+// the target frame, or down by more than one step in 20, and count it as verified.
 inline int neighbor(Tape const& t,int i,int direction,int tps,bool together=false){
     if(i<0 || i>=int(t.inputs.size()) || (direction!=-1 && direction!=1))return -1;
     auto a=t.inputs[i];
@@ -36,7 +36,19 @@ inline int neighbor(Tape const& t,int i,int direction,int tps,bool together=fals
     // At six digits even adjacent integer rates can be less than
     // 0.01% apart. Allow float dt representation error, not another rate.
     double tolerance=2.e-7/tps;
-    if(it==t.steps.end() || std::abs(it->time-goal)>tolerance) return -1;
+    if(it==t.steps.end() || std::abs(it->time-goal)>tolerance){
+        // One 240 TPS frame is 83.33 steps at 20000 TPS. Use the last step inside
+        // the frame, a slightly stricter test. Reject a coarse grid of under 20
+        // steps, where rounding would hide a mismatched rate.
+        if(direction>0){
+            if(goal>t.steps.back().time+t.steps.back().dt)return -1;
+            while(it!=t.steps.begin() && (it==t.steps.end() || it->time>goal))--it;
+        }else{
+            if(goal<t.steps.front().time)return -1;
+            while(it!=t.steps.end() && it->time<goal)++it;
+        }
+        if(it==t.steps.end() || std::abs(int(it-t.steps.begin())-a.tick)<20)return -1;
+    }
     int j=int(it-t.steps.begin());
     if((j-a.tick)*direction<=0) return -1;
     for(int k=i+direction;k>=0 && k<int(t.inputs.size());k+=direction) {

@@ -12,7 +12,7 @@ cases = ("short", "dense", "dual", "long", "events", "repair")
 rows = []
 with tempfile.TemporaryDirectory() as tmp:
     exe = {}
-    for version, includes, opts in (("1.9.1",baseline/"core",["-DTF_COMPACT","-DTF_EVENT_VIEW"]), ("2.0.0-beta.2",here.parent/"core",["-DTF_COMPACT","-DTF_EVENT_VIEW"])):
+    for version, includes, opts in (("1.9.1",baseline/"core",["-DTF_COMPACT","-DTF_EVENT_VIEW"]), ("2.0.0-beta.6",here.parent/"core",["-DTF_COMPACT","-DTF_EVENT_VIEW"])):
         exe[version] = Path(tmp)/version
         subprocess.run([compiler, "-std=c++23", "-O3", "-DNDEBUG", *opts, "-I", includes,
                         here/"benchmark.cpp", "-o", exe[version]], check=True)

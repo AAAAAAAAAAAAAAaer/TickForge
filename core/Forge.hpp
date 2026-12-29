@@ -136,6 +136,31 @@ struct Guard {
         float s=1.f/std::max(std::abs(dx),std::abs(dy));
         for(int n=1;n<=42;n++)add({a.l+dx*s*n,a.b+dy*s*n,a.r+dx*s*n,a.t+dy*s*n});
     }
+    // Faster than any normal fall, wave or dash. Only a teleport moves this far.
+    static bool teleported(Box a,Box b,float dt){
+        return std::max(std::abs(a.x()-b.x()),std::abs(a.y()-b.y()))>std::max(4.f,1500.f*dt);
+    }
+    // A spider click casts a beam, 8 units wide at full size, from the player to
+    // the far surface. GD snaps the player onto the first hazard inside it, so a
+    // spike there kills the original route without touching a recorded hitbox.
+    static std::optional<Box> beam(Box a,Box b,float pad=0){
+        float w=std::max(a.r-a.l,b.r-b.l),h=std::max(a.t-a.b,b.t-b.b);
+        bool across=std::abs(a.x()-b.x())>std::abs(a.y()-b.y());
+        // A teleport portal can move both axes. It casts no beam.
+        if(across?std::abs(a.y()-b.y())>h:std::abs(a.x()-b.x())>w)return {};
+        auto all=merge(a,b);
+        float half=(across?h:w)*(4.f/30)+pad;
+        // The click fires from the position before this step's movement.
+        if(across){all.b=a.y()-half;all.t=a.y()+half;}
+        else{all.l=a.x()-half;all.r=a.x()+half;}
+        return all;
+    }
+    void addBeam(Box a,Box b){
+        auto all=beam(a,b,.25f);
+        if(!all)return;
+        for(float x=all->l;x<all->r;x+=100)for(float y=all->b;y<all->t;y+=100)
+            add({x,y,std::min(x+100,all->r),std::min(y+100,all->t)});
+    }
     bool protect(Tape const& t,bool extendEnds=true){
         boxes.clear();cells.clear();bounds.clear();large.clear();indexed=0;
         const bool dense=t.steps.size()>=2048;
@@ -154,6 +179,17 @@ struct Guard {
             add(post,dense);
         }
         if(dense)sealDense();
+        for(int p=0;p<1+int(t.hasSecond());++p){
+            Box last{};
+            for(auto const& s:t.steps){
+                if(!(s.mask&(1u<<p))){last={};continue;}
+                auto const& pre=t.before(s,p);auto const& post=t.after(s,p);
+                // Clicks teleport before collision. Pads and orbs teleport during it.
+                if(last.valid() && teleported(last,pre,s.dt))addBeam(last,pre);
+                if(teleported(pre,post,s.dt))addBeam(pre,post);
+                last=post;
+            }
+        }
         if(extendEnds && t.steps.size()>1) for(int p=0;p<2;p++){
             auto& first=t.steps.front();
             auto& last=t.steps.back();
@@ -180,12 +216,11 @@ struct Plan {
     int tps;
     float gap,ratio;
     std::vector<Spot> points;
-    std::vector<Spot> dimensions;
     std::unordered_map<uint64_t,std::vector<unsigned>> bins;
     bool overflow=false;
     static constexpr unsigned maxPoints=75000;
     Plan(Shape s,int rate,float clearance,int spacing=defaultSpacing):
-        shape(s),tps(rate),gap(std::max(fineGap,clearance)),ratio(std::clamp(spacing,20,95)/100.f){}
+        shape(s),tps(rate),gap(std::max(fineGap,clearance)),ratio(std::clamp(spacing,minSpacing,maxSpacing)/100.f){}
     // Bias the proposed face outwards by half a milligrid step. At large
     // world coordinates the next representable float can be much farther.
     // The complete route and the actual native hitbox are checked separately.
@@ -279,8 +314,20 @@ struct Plan {
             if(!guard.safe(shape.at(pos),gap))return;
             if(points.size()>=maxPoints){overflow=true;return;}
             bins[id(cell(pos.x),cell(pos.y))].push_back(unsigned(points.size()));
-            points.push_back(pos);dimensions.push_back({width,height});
+            points.push_back(pos);
             if(track>=0)recent[track]=pos;
+        };
+        // Exposed edges at a turn, teleport or size portal can bridge the two
+        // corner tracks. Reject anything inside the route.
+        auto ring=[&](Box v){
+            float w=v.r-v.l,h=v.t-v.b;
+            float l=offset(v.l,shape.halfW,false),r=offset(v.r,shape.halfW,true);
+            float b=offset(v.b,shape.halfH,false),top=offset(v.t,shape.halfH,true);
+            for(int j=0;j<=32;j++){
+                float f=j/32.f,x=std::lerp(l,r,f),y=std::lerp(b,top,f);
+                offer(x,b,w,h);offer(x,top,w,h);
+                offer(l,y,w,h);offer(r,y,w,h);
+            }
         };
         for(int p=0;p<1+int(tape.hasSecond());++p){
             Box last{};
@@ -298,6 +345,9 @@ struct Plan {
                     std::max(std::abs(dx),std::abs(dy)):std::hypot(dx,dy);
                 bool reset=!last.valid() || distance>std::max(16.f,2*std::max(w,h)) ||
                     std::abs(w-(last.r-last.l))>.05f || std::abs(h-(last.t-last.b))>.05f;
+                bool jump=last.valid() && Guard::teleported(last,a,step.dt);
+                if(jump)ring(last);
+                reset=reset || jump;
                 if(reset){
                     last=a;distance=0;dx=dy=0;
                     if(i+1<tape.steps.size() && (tape.steps[i+1].mask&(1<<p))){
@@ -326,15 +376,7 @@ struct Plan {
                     }else{
                         offer(vx==vy?l:r,top,w,h,0);offer(vx==vy?r:l,b,w,h,1);
                     }
-                    if(turn && k==1){
-                        // Exposed edges at a turn or size portal can bridge
-                        // the two corner tracks. Reject anything inside the route.
-                        for(int j=0;j<=32;j++){
-                            float f=j/32.f,x=std::lerp(l,r,f),y=std::lerp(b,top,f);
-                            offer(x,b,w,h);offer(x,top,w,h);
-                            offer(l,y,w,h);offer(r,y,w,h);
-                        }
-                    }
+                    if(turn && k==1)ring(v);
                 }
                 last=a;
             }
@@ -394,6 +436,21 @@ inline std::optional<Spot> separatingGate(Guard const& g,Shape shape,Box alt,flo
     return {};
 }
 
+// Catch a mistimed spider click in mid-air, on the strip its beam covers and
+// the recorded beam does not. Works even where the path overlaps itself.
+inline std::optional<Spot> beamGate(Guard const& g,Shape shape,Box beam,float clearance){
+    bool across=beam.r-beam.l>beam.t-beam.b;
+    for(float at:{.5f,.35f,.65f,.2f,.8f})for(float depth:{.8f,.4f,.15f,.04f})for(int side:{-1,1}){
+        float x=across?std::lerp(beam.l,beam.r,at):side<0?beam.l-shape.halfW+depth:beam.r+shape.halfW-depth;
+        float y=!across?std::lerp(beam.b,beam.t,at):side<0?beam.b-shape.halfH+depth:beam.t+shape.halfH-depth;
+        Spot p{Plan::rounded(x-shape.ox),Plan::rounded(y-shape.oy)};
+        if(p.x<0 || p.y<0 || p.x>9999999 || p.y>9999999)continue;
+        auto object=shape.at(p);
+        if(object.touches(beam,-.006f) && g.safe(object,clearance))return p;
+    }
+    return {};
+}
+
 // Keep early divergences and a bounded, progressively thinned sample of
 // later ones. At 999999 TPS the first 160 ticks cover only 0.16 ms.
 struct GatePool {
@@ -401,7 +458,8 @@ struct GatePool {
     unsigned count=0, stride=1, later=0;
     Box peak{};
     float distance=0;
-    void reset(){count=later=0;stride=1;distance=0;}
+    std::vector<Box> beams;
+    void reset(){count=later=0;stride=1;distance=0;beams.clear();}
     void observe(Box actual,Box ref,bool fine){
         if(!fine && count>=160)return;
         if(fine){

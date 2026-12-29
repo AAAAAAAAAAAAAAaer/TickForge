@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <unordered_set>
 #include <vector>
@@ -47,39 +49,75 @@ struct Transform {
     }
 };
 
+// Camera, shader, music and background triggers never touch player physics.
+inline bool cosmetic(int id){
+    switch(id){
+        case 1520:case 1612:case 1613:case 1818:case 1819:case 1913:case 1914:case 1916:
+        case 1934:case 2015:case 2016:case 2062:case 3602:case 3603:case 3605:return true;
+        default:return id>=2904 && id<=2924;
+    }
+}
+
+// D, J, S, H and F blocks act only while touched and hold no state of their own.
+inline bool passive(int id){return id==1755 || id==1813 || id==1829 || id==1859 || id==2866;}
+
+// An Options trigger writes to the saved game state, except for player controls
+// and boost slides, which live on the player.
+inline bool savedOptions(GameObject* o){
+    auto t=o->m_objectID==2899?geode::cast::typeinfo_cast<GameOptionsTrigger*>(o):nullptr;
+    constexpr auto off=GameOptionsSetting::Disabled;
+    return t && !t->m_isTouchTriggered && t->m_disableP1Controls==off &&
+        t->m_disableP2Controls==off && t->m_boostSlide==off;
+}
+
 struct NativeLayout {
     std::vector<WatchedObject> watched;
     std::vector<unsigned> moving;
     unsigned objectCount=0;
     bool effects=false,twoPlayer=false;
+    float limitX=std::numeric_limits<float>::infinity();
+    int limitID=0;
     bool scan(LevelEditorLayer* l){
         if(!l || !l->m_objects)return false;
         objectCount=l->m_objects->count();
         twoPlayer=l->m_levelSettings && l->m_levelSettings->m_twoPlayerMode;
         std::unordered_set<int> targets;
+        limitX=std::numeric_limits<float>::infinity();
+        // State behind an unsupported object is unknown, but nothing in front of
+        // it has changed yet. Save states stay valid up to that point.
+        bool touch=false;
+        auto stopAt=[&](GameObject* o){
+            float x=float(o->m_positionX)-90.f;
+            if(x<limitX){limitX=x;limitID=o->m_objectID;}
+        };
         using T=GameObjectType;
         for(unsigned i=0;i<objectCount;++i){
             auto o=static_cast<GameObject*>(l->m_objects->objectAtIndex(i));
             if(!o)continue;
-            // Never guess the contents of an unsupported trigger, collectable,
-            // collision block, animation, or an independently moving object.
             if(o->m_isTrigger || o->m_objectType==T::Modifier){
                 int id=o->m_objectID;
                 if(id==901 || id==1346 || id==1049 || id==1007){
                     auto effect=geode::cast::typeinfo_cast<EffectGameObject*>(o);
-                    if(!effect || effect->m_targetGroupID<=0)return false;
-                    targets.insert(effect->m_targetGroupID);
+                    if(!effect)return false;
+                    if(effect->m_targetGroupID>0)targets.insert(effect->m_targetGroupID);
                     effects=true;
-                }else if(o->m_isColorTrigger || id==1006)effects=true;
-                else if(id!=31 && id!=200 && id!=201 && id!=202 && id!=203 && id!=1334)return false;
+                }else if(o->m_isColorTrigger || id==1006 || cosmetic(id))effects=true;
+                else if(passive(id) || savedOptions(o))continue;
+                else if(id!=31 && id!=200 && id!=201 && id!=202 && id!=203 && id!=1334){
+                    // A spawned trigger waits for a spawner, which stops the
+                    // save states by itself.
+                    auto effect=geode::cast::typeinfo_cast<EffectGameObject*>(o);
+                    if(effect && effect->m_isTouchTriggered)touch=true;
+                    if(!effect || effect->m_isTouchTriggered || !effect->m_isSpawnTriggered)stopAt(o);
+                }
             }
             switch(o->m_objectType){
-                case T::Breakable:case T::CollisionObject:case T::CustomRing:
-                case T::AnimatedHazard:case T::Collectible:case T::UserCoin:
-                case T::SecretCoin:case T::TeleportOrb:case T::TeleportPortal:return false;
+                case T::Breakable:case T::CustomRing:case T::Collectible:stopAt(o);break;
                 default:break;
             }
         }
+        // A moved touch trigger could be reached before its editor position.
+        if(touch && !targets.empty())return false;
         for(unsigned i=0;i<objectCount;++i){
             auto o=static_cast<GameObject*>(l->m_objects->objectAtIndex(i));
             if(!o)continue;
@@ -92,12 +130,15 @@ struct NativeLayout {
             if(!target && !o->m_isTrigger && (o->m_objectType==T::Solid || o->m_objectType==T::Hazard ||
                o->m_objectType==T::Slope || o->m_objectType==T::Decoration))continue;
             auto e=geode::cast::typeinfo_cast<EnhancedGameObject*>(o);
-            if(e && (e->m_hasCustomAnimation || e->m_hasCustomRotation))return false;
+            if(e && (e->m_hasCustomAnimation || e->m_hasCustomRotation))stopAt(o);
             if(target)moving.push_back(unsigned(watched.size()));
             watched.push_back({i,o->m_uniqueID,o,e});
             if(watched.size()>8192 || moving.size()>1024)return false;
         }
         return true;
+    }
+    bool beyond(LevelEditorLayer* l)const{
+        return l->m_player1->m_position.x>=limitX || (l->m_player2 && l->m_player2->m_position.x>=limitX);
     }
     bool compatible(LevelEditorLayer* l)const{
         if(!l->m_objects || objectCount!=l->m_objects->count() ||

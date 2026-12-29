@@ -10,6 +10,11 @@ int main(){
     for(int d:{-1,1}){
         assert(neighbor(t,1,d,50000,true)==8+d);
         assert(neighbor(t,1,d,49999,true)==-1);
+        // 83.33 steps round down to 83. 13.89 steps are too coarse to round.
+        Tape fine;for(int i=0;i<400;++i)fine.tick(1.f/20000);
+        fine.inputs={{200}};
+        assert(neighbor(fine,0,d,240)==200+83*d && neighbor(fine,0,d,1440)==-1);
+        fine.inputs={{d<0?60:350}};assert(neighbor(fine,0,d,240)==-1);
         auto v=shifted(t.inputs,{1,8+d,d});
         std::vector<int> seq;
         for(auto e:v){

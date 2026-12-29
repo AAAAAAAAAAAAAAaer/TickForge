@@ -2,13 +2,40 @@
 
 namespace tf {
 
-void Session::cacheFrame() {
+void Session::cacheFrame(int lead) {
     if(stage!=Stage::timing || testIndex || !resume.enabled || tick<0 || tick+1>=int(tape.steps.size()) ||
        failTick>=0 || !failure.empty() || seen!=tape.steps[tick].mask || !(seen&1))return;
-    resume.capture(level,{tick,frame,cursor});
+    resume.capture(level,{tick,frame,cursor},lead);
+}
+
+// A TPS bypass like Echo paces its batches to real time. Run the same batch
+// again until the redraw's time budget is used. Every step keeps its length
+// and every check, so only the waiting goes away.
+void Session::drive(std::function<void()> const& batch) {
+    if(tick<0 && !frame)resumeTrial();
+    replaySlice([&](ReplayBudget& budget){
+        if(rejoined || failTick>=0 || !failure.empty() || tick+1>=expectedSteps() || ui->m_isPaused)return false;
+        budget=replayBudget(turbo,tape,trials[testIndex],actions,cursor,tick);
+        const int before=tick;
+        ++frame;
+        batch();
+        if(current!=this || !live(level) || tick==before)return false;
+        progressed=std::chrono::steady_clock::now();
+        // The next redraw can bring a longer batch. Leave room for twice this one.
+        cacheFrame(2*(tick-before));
+        return true;
+    });
+}
+
+bool Session::stalled() {
+    if(std::chrono::steady_clock::now()-progressed<std::chrono::seconds(5))return false;
+    failure=fmt::format("Physics stalled at F{} of {}. Check the TPS bypass.",tick+1,tape.steps.size());
+    return true;
 }
 
 void Session::resumeTrial() {
+    // One mismatch replays that trial only. The other save states stay usable.
+    if(resume.coldOnce){resume.coldOnce=false;return;}
     if(stage!=Stage::timing || !hasBaseline || !testIndex || !resume.enabled || tick!=-1 || frame || !failure.empty() ||
        trials[testIndex].which<0)return;
     Boundary b{};
@@ -24,11 +51,12 @@ bool Session::retryCold() {
     if(!resume.skipped)return false;
     auto branch=stage==Stage::timing?ResumePlan::branch(tape,trials[testIndex]):firstUnsafe;
     bool bad=resume.checkAt>=0 || !failure.empty() || (failTick>=0 && failTick<branch) ||
-        (failTick<0 && tick+1<expectedSteps()) ||
+        (failTick<0 && !rejoined && tick+1<expectedSteps()) ||
         (cursor<int(actions.size()) && actions[cursor].tick<=(failTick>=0?failTick:tick));
     if(!bad){resume.reused+=resume.skipped;++resume.count;return false;}
-    log::info("Checkpoint mismatch at step {}. Replaying from start. {}",tick,failure);
-    ++resume.failures;resume.clear();maskedHere.clear();maskedAt.clear();
+    log::info("Checkpoint mismatch at step {} ({}). Replaying from start. {}",tick,resume.why,failure);
+    if(++resume.failures>=NativeResume::maxFailures)resume.clear();
+    else resume.coldOnce=true;
     pending=true;hold=1;return true;
 }
 
@@ -56,7 +84,10 @@ void Session::saveFrame(float dt) {
 }
 
 void Session::indexReplay(){
-    replayHz=0;deferred=false;
+    replayHz=0;deferred=late;
+    // Batches of a bypass that runs its own physics never line up with the
+    // editor updates. Save states and replays use the steps themselves.
+    if(deferred){tape.frameEnds.clear();return;}
     if(rate<=240 || tape.frames.empty() || tape.steps.empty() || !queues.empty() ||
        tape.frameEnds.size()!=tape.frames.size() ||
        !std::is_sorted(tape.frameEnds.begin(),tape.frameEnds.end()))return;
@@ -66,15 +97,7 @@ void Session::indexReplay(){
     if(dt<=0 || std::any_of(tape.steps.begin(),tape.steps.end(),[dt](auto const& step){
         return step.dt!=dt;
     }))return;
-    if(tape.frameEnds.back()!=int(tape.steps.size())-1){
-        if(tape.frameEnds.front()!=-1 || tape.frameEnds.back()>=int(tape.steps.size()))return;
-        // A deferred scheduler runs physics after updateEditor returns.
-        // The first observation precedes tick zero and the last batch ends
-        // at stop. Align each update with its completed physics boundary.
-        std::rotate(tape.frameEnds.begin(),tape.frameEnds.begin()+1,tape.frameEnds.end());
-        tape.frameEnds.back()=int(tape.steps.size())-1;
-        deferred=true;
-    }
+    if(tape.frameEnds.back()!=int(tape.steps.size())-1)return;
     replayHz=importRate>0?importRate:(float(1./rate)==dt?double(rate):1./dt);
 }
 
@@ -94,7 +117,7 @@ bool Session::acknowledgeFrame(int previousTick){
 }
 
 bool Session::exhausted()const {
-    if(deferred && tick+1<expectedSteps() && frame==int(tape.frames.size()))return false;
+    if(deferred)return false;
     if(frame<int(tape.frames.size()))return false;
     // A fractional time accumulator can leave the final tick pending.
     // Allow exactly one more native update for that tick only.
@@ -129,12 +152,12 @@ float Session::replayFrame() {
 
 // Sample only while this editor owns an active recording or timing test.
 bool Session::live(GJBaseGameLayer* l)const {
-    return l==level && running && mode!=Mode::idle && !(mode==Mode::test && deferred && previousEnd==-2) &&
+    return l==level && running && mode!=Mode::idle && !(mode==Mode::test && previousEnd==-2) &&
         l->m_playbackMode==PlaybackMode::Playing;
 }
 
 void Session::finish(std::string msg,bool show) {
-    restoreDamage();collecting=nullptr;refreshing=false;refreshed.reset();
+    restoreDamage();collecting=nullptr;refreshing=rebuild=rejoined=false;refreshed.reset();
     if(mode==Mode::test){
         lastResumes=resume.count;lastReused=resume.reused;lastFallbacks=resume.failures;
         // Retain real hits from a failed scan so a following Buff cannot
@@ -144,7 +167,7 @@ void Session::finish(std::string msg,bool show) {
         constraints.clear();candidates.clear();
         if(hasEdits()){
             original.reset();solidIndex={};liveSolids={};lastSolid.clear();
-            shape={};sizes.clear();
+            shape={};
         }
     }
     if(mode==Mode::test && simulatedSteps){
@@ -198,7 +221,7 @@ void Session::launchMacro(Macro input) {
 }
 
 void Session::record() {
-    replayHz=0;deferred=false;source={};importRate=0;importRateChecked=false;resetRepairs();resume.clear();
+    crushed=-1;replayHz=0;deferred=updating=late=false;previousEnd=-1;source={};importRate=0;importRateChecked=false;resetRepairs();resume.clear();
     resume.failures=0;resume.count=resume.reused=0;
     trimmed=-1;readOnly=false;builtStamp=0;
     turbo=Mod::get()->getSettingValue<bool>("turbo");
@@ -212,6 +235,19 @@ void Session::record() {
     lastHUD=-1;lastPreview=0;failTick=-1;
     mode=Mode::record;pending=true;hold=2;
     tool->setVisible(false);
+}
+
+std::string Session::progress()const {
+    if(stage==Stage::diagnose)return refreshing?"Scanning the route":"Finding what hit the player";
+    if(stage==Stage::local)return "Checking the repair";
+    if(stage==Stage::finalRun)return "Final run  /  damage on";
+    auto const& t=trials.at(testIndex);
+    if(reduce.pass!=Pass::normal)return fmt::format("Trim {}/3  /  test {} of {}",
+        reduce.pass==Pass::reference?1:reduce.pass==Pass::scan?2:3,testIndex+1,trials.size());
+    if(t.which<0)return testIndex?"Original route  /  damage on":"Saving click states";
+    return fmt::format("{}Click {}/{}  /  {}{}  /  {} at 1F",verifying && extra?"Second pass  /  ":"",
+        t.row+1,checks.size(),!t.side?"skipped":t.side<0?"1 tick early":"1 tick late",
+        retried?"  /  new spike":"",liveCount);
 }
 
 void Session::begin() {
@@ -232,29 +268,22 @@ void Session::begin() {
                 simulatedSteps=0;resume.failures=0;resume.count=resume.reused=0;
                 turbo=Mod::get()->getSettingValue<bool>("turbo");
             }
-        resume.skipped=0;
+        resume.skipped=0;rejoined=false;resume.outerClock=deferred;resume.why="";
         if(!testIndex && stage==Stage::timing){
             resume.prepare(level,tape,rate,turbo && reduce.pass==Pass::normal,trials);
             if(turbo && reduce.pass==Pass::normal)log::info("Turbo checkpoint cache: {}",resume.enabled?"building":"full replay");
         }
-        suggestion.reset();gates.reset();
+        suggestion.reset();gates.reset();trailTick={-1,-1};
         previousEnd=-1;stalledFrames=0;frame=cursor=0;tick=-1;seen=0;failTick=-1;failure.clear();
         actions.reset(tape.inputs,trials.at(testIndex));
-        auto t=trials.at(testIndex);
-        auto phase=stage==Stage::diagnose?"Contact scan":stage==Stage::local?"Revalidate":stage==Stage::finalRun?"Final / damage ON":verifying?"Recheck":retried?"Repair":reduce.pass==Pass::reference?"Original group 1/3":reduce.pass==Pass::scan?
-            (reduce.existing?"Scan 2/3":"Scan 1/2"):reduce.pass==Pass::verify?
-            (reduce.existing?"Verify 3/3":"Verify 2/2"):"Test";
-        auto title=routeOnly && stage!=Stage::timing?std::string("Route"):reduce.pass==Pass::normal?fmt::format("{}1F {}/{}",t.which<0?"Original  /  ":!resume.enabled?"Full  /  ":"",liveCount,checks.size()):fmt::format("{} spikes",placed);
-        auto swift=t.clicks>1?fmt::format("Swift Click x{}   ",t.clicks):std::string{};
-        setHUD(fmt::format("{}   /   {} {}/{}   /   {}{}  |  Stop",title,phase,testIndex+1,trials.size(),swift,
-            t.which<0?"Original":(!t.side?"Skip press":t.side<0?"1 tick early":"1 tick late")),gold);
+        setHUD(progress()+"   |   Stop",gold);
     }
     else setHUD(importing?fmt::format("{} import  /  Stop to cancel",macro.name()):"REC   |   Stop to finish");
     ui->onPlaytest(ui->m_playtestBtn);
     if(level->m_playbackMode!=PlaybackMode::Playing){
         finish("Could not start a playtest. Check the start position.");return;
     }
-    running=true;
+    running=true;progressed=std::chrono::steady_clock::now();
     auto seed=importing?macro.seed:source.seed;
     if(seed){level->m_randomSeed=*seed;level->m_replayRandSeed=*seed;}
 
@@ -268,9 +297,17 @@ void Session::stop() {
     running=false;
 }
 
-void Session::manualStop() {
-    if(ownStop || !running)return;
+// GD keeps running steps after a crush until its batch ends. They are no route.
+void Session::crush() {
+    if(crushed<0 && !importing)crushed=int(tape.steps.size())-1;
+}
+
+void Session::manualStop(bool died) {
+    // A death or stop after the last recorded step cannot undo a finished run.
+    if(ownStop || !running || (mode==Mode::test && (previousEnd==-2 || rejoined)))return;
     running=false;
+    // GD also ends the playtest when the player dies. That is a test result.
+    if(died && mode==Mode::test)damage();
     if(mode==Mode::record)completeRecord();
     else if(mode==Mode::test && failTick<0 && failure.empty()){
         failRun(trimmed>0?"Stopped. Undo restores the trimmed spikes.":hasEdits()?"Stopped. Existing edits kept. No verified result.":"Stopped. No spikes removed.");
@@ -294,7 +331,7 @@ void Session::completeRecord() {
         finish(!failure.empty()?failure:fmt::format("{} at F{} / {} inputs. No changes.",why,at,count));return;
     }
 
-    int n=int(tape.steps.size());
+    int n=crushed>=0?crushed:int(tape.steps.size());
     while(n && !(tape.steps[n-1].mask&1))--n;
     tape.trim(n);
     if(n<3){tape={};finish("No usable route. Record again and stop before dying.");return;}
@@ -308,8 +345,9 @@ void Session::completeRecord() {
     recordStamp=stamp();
     rate=tape.rate();
     indexReplay();
-    log::info("Capture: {} ticks, {} editor updates, {} indexed, {} queued, fixed replay {} Hz",
-              tape.steps.size(),tape.frames.size(),tape.frameEnds.size(),queuedCount,replayHz);
+    log::info("Capture: {} ticks, {} editor updates, {} indexed, {} queued, fixed replay {} Hz{}",
+              tape.steps.size(),tape.frames.size(),tape.frameEnds.size(),queuedCount,replayHz,
+              deferred?", physics run by a TPS bypass":"");
     status=fmt::format("{:.2f}s   /   {}   /   {} observed TPS",tape.clock,pressCount(tape.presses()),rate);
     directPresses=int(std::count_if(tape.inputs.begin(),tape.inputs.end(),[](auto e){return e.direct && e.down;}));
     log::info("Captured {} direct player presses and {} total input events.",directPresses,tape.inputs.size());
@@ -347,7 +385,7 @@ void Session::update(float) {
     if(level->m_playbackMode==PlaybackMode::Paused || ui->m_isPaused){
         stop();hasBaseline=false;finish("Replay paused. No timing result.",false);return;
     }
-    if(failTick>=0 || !failure.empty() || tick+1>=expectedSteps() || exhausted()){
+    if(rejoined || failTick>=0 || !failure.empty() || tick+1>=expectedSteps() || exhausted()){
         simulatedSteps+=uint64_t(std::clamp(tick+1-resume.skipped,0,int(tape.steps.size())));
         stop();
         if(!retryCold())afterReplay();
@@ -369,14 +407,15 @@ void Session::onCommand(float dt) {
             failure=tape.steps.size()>=maxSteps?"Step limit reached. Record a shorter route.":"Invalid physics step.";
             return;
         }
+        late=late || !updating;
         tape.tick(dt);inside=true;return;
     }
     if(failTick>=0 || !failure.empty())return;
     if(tick+1>=int(tape.steps.size())){
-        // Echo can finish the remainder of its display batch after the
-        // recorded interval. Detach only at the NEXT command, after all
+        // A TPS bypass can finish the remainder of its display batch after the
+        // recorded interval. Every recorded step already matched exactly. Detach only at the NEXT command, after all
         // final-tick collision callbacks, inputs and damage have run.
-        if(deferred && tick+1==int(tape.steps.size()) && (seen&1) && cursor==int(actions.size())){
+        if(tick+1==int(tape.steps.size()) && (seen&1) && cursor==int(actions.size())){
             previousEnd=-2;
             return;
         }
@@ -490,6 +529,7 @@ void Session::collision(int p,Box before,Box after,bool hit) {
             if(!(ref.mask&(1u<<p)) || !after.same(tape.after(ref,p),.0001f))
                 reduce.observe(testIndex,tick,tps,after,shape,original.get(),clearance());
         }else if(!prefix && reduce.pass==Pass::normal)sampleGate(p,after,ref);
+        trail[p]=after;trailTick[p]=tick;
         if(prefix && after!=tape.after(ref,p))
             failure=fmt::format("Replay diverged at F{}. Check the start position and physics.",tick);
     }

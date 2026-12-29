@@ -100,16 +100,19 @@ std::optional<Shape> Session::measure() {
     return result;
 }
 
+// At extreme rates a target tick can fall between two recorded steps.
+bool Session::gridded()const {
+    if(routeOnly || !fineTiming(tps) || !tape.presses())return true;
+    for(auto [i,clicks]:timings(tape.inputs))if(clicks &&
+        neighbor(tape,i,-1,tps,true)>=0 && neighbor(tape,i,1,tps,true)>=0)return true;
+    return false;
+}
+
 bool Session::build() {
     if(tape.steps.empty() || placed || mode!=Mode::idle || level->m_playbackMode!=PlaybackMode::Not)return false;
-    if(!routeOnly && fineTiming(tps) && tape.presses()){
-        bool possible=false;
-        for(auto [i,clicks]:timings(tape.inputs))if(clicks &&
-            neighbor(tape,i,-1,tps,true)>=0 && neighbor(tape,i,1,tps,true)>=0){possible=true;break;}
-        if(!possible){
-            status="No press has both target ticks. Match physics TPS and leave room around clicks.";
-            return false;
-        }
+    if(!gridded()){
+        status="No press has both target ticks. Match physics TPS and leave room around clicks.";
+        return false;
     }
     Guard guard;
     if(original && scanned)guard=std::move(*original);
@@ -123,12 +126,11 @@ bool Session::build() {
     if(plan.points.empty()){status="No safe positions around this path.";return false;}
     original=std::make_unique<Guard>(std::move(guard));
     this->shape=*shape;
-    return place(plan.points,&plan.dimensions);
+    return place(plan.points);
 }
 
-bool Session::place(std::vector<Spot> const& points,std::vector<Spot> const* dimensions) {
-    if(!original || points.empty() || points.size()>Plan::maxPoints ||
-       (dimensions && dimensions->size()!=points.size()) || group<1 || group>9999){
+bool Session::place(std::vector<Spot> const& points) {
+    if(!original || points.empty() || points.size()>Plan::maxPoints || group<1 || group>9999){
         status="No usable spike positions.";return false;
     }
     hazardLayer=freeHazardLayer();
@@ -139,8 +141,7 @@ bool Session::place(std::vector<Spot> const& points,std::vector<Spot> const* dim
     if(scanned && stamp()!=recordStamp){status="Level changed. Record again.";return false;}
     auto a=CCArray::create();
     if(!a){status="Cannot allocate the spike batch.";return false;}
-    unsigned skipped=0;sizes.clear();
-    if(dimensions)sizes.reserve(dimensions->size());
+    unsigned skipped=0;
     for(auto p:points){
         Box r;
         auto o=spike(p,r);
@@ -152,7 +153,6 @@ bool Session::place(std::vector<Spot> const& points,std::vector<Spot> const* dim
             level->removeObject(o,true);
             ++skipped;continue;
         }
-        if(dimensions)sizes.push_back(dimensions->at(a->count()+skipped));
         a->addObject(o);
     }
     if(!a->count()){
@@ -170,7 +170,6 @@ bool Session::place(std::vector<Spot> const& points,std::vector<Spot> const* dim
         if(!commitCorrections()){
             removeBatch(a);ui->updateButtons();ui->updateObjectInfoLabel();
             builtStamp=recordStamp;
-            sizes.clear();
             return false;
         }
     }
@@ -189,6 +188,10 @@ bool Session::place(std::vector<Spot> const& points,std::vector<Spot> const* dim
 // A blocked variation never needs a new spike. Search only on survival.
 void Session::sampleGate(int p,Box actual,Step const& ref) {
     if(retried || verifying || !original || !actual.valid())return;
+    // The step before a trial starts from a save state is the original's.
+    auto old=trailTick[p]==tick-1?trail[p]:tick?tape.after(tape.steps[tick-1],p):Box{};
+    if(old.valid() && gates.beams.size()<4 && Guard::teleported(old,actual,ref.dt))
+        if(auto beam=Guard::beam(old,actual))gates.beams.push_back(*beam);
     if((ref.mask&(1u<<p)) && actual.same(tape.after(ref,p),0.f))return;
     gates.observe(actual,tape.after(ref,p),true);
 }
@@ -196,23 +199,27 @@ void Session::sampleGate(int p,Box actual,Step const& ref) {
 void Session::findGates() {
     alternatives.clear();
     if(!original)return;
-    auto add=[&](Box box,bool precision){
-        auto spot=precision?fineGate(*original,shape,box,clearance()):separatingGate(*original,shape,box,clearance());
+    // Honor the spike margin first. Go closer only for a click that has no other
+    // way to become one frame, and never after a spike has hit the route.
+    auto add=[&](Box box,bool precision,float gap){
+        auto spot=precision?fineGate(*original,shape,box,gap):separatingGate(*original,shape,box,gap);
         if(!spot)return;
         for(auto old:alternatives)if(old.x==spot->x && old.y==spot->y)return;
         alternatives.push_back(*spot);
     };
     // Prefer a wide separation. Avoid spending all retries at the same
     // point in time by spreading the search across the sampled route.
-    for(bool precision:{false,true}){
-        if(gates.distance>0)add(gates.peak,precision);
-        constexpr unsigned limit=3;
+    for(float gap:{clearance(),fineGap})for(bool precision:{false,true}){
+        if(passes && gap<clearance())continue;
+        const auto limit=alternatives.size()+3;
+        if(gates.distance>0)add(gates.peak,precision,gap);
         for(unsigned k=0;k<gates.count && alternatives.size()<limit;++k){
             unsigned column=k%3;
             unsigned i=column*(gates.count/3)+std::min(column,gates.count%3)+k/3;
-            add(gates.boxes[i],precision);
+            add(gates.boxes[i],precision,gap);
         }
-        if(alternatives.size()>=limit)break;
+        if(!precision)for(auto beam:gates.beams)
+            if(auto spot=beamGate(*original,shape,beam,gap))alternatives.push_back(*spot);
     }
     std::reverse(alternatives.begin(),alternatives.end());
 }
@@ -225,13 +232,14 @@ bool Session::tighten() {
     Box r;
     auto o=spike(*suggestion,r);
     if(!o)return false;
-    if(!original->safe(r,clearance())){
+    if(!original->safe(r,fineGap)){
         level->removeObject(o,true);return false;
     }
-    resume.clear();
     batch->m_objects->addObject(o);
     ++placed;++extra;
     level->m_groupsChanged=true;
+    // A spike clear of the route is appended last. Every save state stays valid.
+    resume.rebase(level);
     ui->updateButtons();
     builtStamp=stamp();
     return true;
@@ -246,7 +254,7 @@ void Session::discardMiss() {
     auto o=static_cast<GameObject*>(batch->m_objects->lastObject());
     if(!signature(o))return;
     level->removeObject(o,true);
-    resume.clear();
+    resume.rebase(level);
     batch->m_objects->removeLastObject();
     --placed;--extra;level->m_groupsChanged=true;
     builtStamp=stamp();ui->updateButtons();ui->updateObjectInfoLabel();

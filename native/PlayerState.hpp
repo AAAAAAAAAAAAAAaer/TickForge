@@ -77,6 +77,34 @@ struct InputState {
     int step{},tick{},clicks{};
     bool dual{},jumping{},between{};
     bool operator==(InputState const&)const=default;
+    // Ignore history that cannot change later physics: counters, the time of
+    // the last jump and the sprite angle.
+    bool rejoins(InputState const& original)const{
+        auto a=*this;
+        if(!(std::abs(a.remainder-original.remainder)<=1e-9))return false;
+        a.remainder=original.remainder;a.clicks=original.clicks;
+        auto forget=[](PlayerState& p,PlayerState const& q){p.lastJump=q.lastJump;p.rotation=q.rotation;};
+        forget(a.player,original.player);
+        if(a.second && original.second)forget(*a.second,*original.second);
+        return a==original;
+    }
+    // Names the first difference for the log.
+    char const* differs(InputState const& b)const{
+        if(player.x!=b.player.x || player.y!=b.player.y)return "position";
+        if(player.vy!=b.player.vy || player.vx!=b.player.vx)return "velocity";
+        if(player.rotation!=b.player.rotation)return "rotation";
+        if(player.lastJump!=b.player.lastJump)return "last jump";
+        if(player.flags!=b.player.flags)return "player flags";
+        if(player!=b.player)return "player size, speed or gravity";
+        if(second!=b.second)return "second player";
+        if(clock!=b.clock)return "level time";
+        if(remainder!=b.remainder)return "leftover time";
+        if(seed!=b.seed || replaySeed!=b.replaySeed)return "random seed";
+        if(progress!=b.progress || command!=b.command)return "command index";
+        if(step!=b.step || tick!=b.tick)return "step counter";
+        if(clicks!=b.clicks)return "click count";
+        return "level flags";
+    }
     static bool readable(LevelEditorLayer* l){
         return l->m_player1 && (!(l->m_gameState.m_isDualMode ||
             (l->m_levelSettings && l->m_levelSettings->m_twoPlayerMode)) || l->m_player2);

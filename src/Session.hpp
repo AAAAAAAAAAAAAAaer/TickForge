@@ -7,6 +7,7 @@
 #include "Macro.hpp"
 #include "Incidents.hpp"
 #include <chrono>
+#include <functional>
 #include <memory>
 
 namespace tf {
@@ -68,16 +69,21 @@ struct Session : CCNode {
     bool retried=false;
     int extra=0;
     GatePool gates;
+    std::array<Box,2> trail{};
+    std::array<int,2> trailTick{-1,-1};
     bool verifying=false;
     std::vector<Spot> alternatives;
-    std::vector<Spot> sizes;
-    std::vector<unsigned> maskedHere;
-    bool restoreNeeded=false;
     bool reportReady=false,readOnly=false;
     int trimmed=-1;
-    std::vector<int> maskedAt;
     bool hasEdits()const{return placed || repairOnly || trimmed>=0;}
     bool recheck(bool repair=true);
+    // One press: clear the old corridor, refresh a changed route, place, time
+    // every click from its save state, repair, then a full run with damage on.
+    bool buff();
+    bool launchBuff();
+    bool clearCorridor();
+    bool gridded()const;
+    bool rebuild=false;
     Incidents incidents;
     Ref<CCDrawNode> markers=nullptr;
     void drawIncidents();
@@ -101,6 +107,7 @@ struct Session : CCNode {
     uint64_t simulatedSteps=0,lastResumes=0,lastReused=0;
     int lastFallbacks=0;
     NativeResume resume;
+    bool rejoined=false;
     Reduction reduce;
     std::vector<GameObject*> eligible;
     std::unordered_map<GameObject*,unsigned> member;
@@ -120,7 +127,9 @@ struct Session : CCNode {
     PlayerObject* collecting=nullptr;
     bool sampled=false,repairOnly=false,scanned=false;
     int moved=0,deleted=0,firstUnsafe=INT32_MAX,lastUnsafe=-1;
-    int cleanupCount=0,offGrid=0,checksMade=0;
+    int offGrid=0,checksMade=0;
+    // Failed replays in a row, and the recorded step that crushed the player.
+    int misses=0,crushed=-1;
     uint64_t recordStamp=0;
     bool savedNoclip=false,usingEclipse=false;
     // Import at the file's physics rate. Never rescale inputs to hide a rate
@@ -133,14 +142,21 @@ struct Session : CCNode {
 
 
     // Playback
-    void cacheFrame();
+    void cacheFrame(int lead=0);
     void resumeTrial();
     bool retryCold();
     void saveFrame(float dt);
     // Fixed-step routes can acknowledge the number of commands GD actually
     // ran. A throttled update must not consume the next recorded boundary.
     double replayHz=0;
+    // A TPS bypass runs the physics itself, outside updateEditor.
     bool deferred=false;
+    void drive(std::function<void()> const& batch);
+    bool stalled();
+    unsigned redraw=0;
+    std::chrono::steady_clock::time_point progressed{};
+    // Set while recording if any physics step runs outside updateEditor.
+    bool updating=false,late=false;
     int previousEnd=-1;
     unsigned stalledFrames=0;
     void indexReplay();
@@ -154,7 +170,8 @@ struct Session : CCNode {
     void record();
     void begin();
     void stop();
-    void manualStop();
+    void manualStop(bool died=false);
+    void crush();
     void completeRecord();
     void update(float)override;
     void damage();
@@ -183,7 +200,7 @@ struct Session : CCNode {
     GameObject* spike(Spot point,Box& hitbox,bool probe=false);
     std::optional<Shape> measure();
     bool build();
-    bool place(std::vector<Spot> const& points,std::vector<Spot> const* dimensions=nullptr);
+    bool place(std::vector<Spot> const& points);
     void sampleGate(int p,Box actual,Step const& ref);
     void findGates();
     bool tighten();
@@ -195,10 +212,7 @@ struct Session : CCNode {
     bool collectGroup(Guard const& range);
     bool applyTrim();
     bool currentPaste()const;
-    void planReplacements();
-    void protectRequired(bool blocked);
-    bool repeatCleanup();
-    int commitReplacements();
+    bool masked(GameObject* o)const;
     void resetReduction();
     bool prepare(bool old);
     bool previewTrim();
@@ -211,7 +225,9 @@ struct Session : CCNode {
     void queueSpecial(Stage kind,int at);
     void startTiming();
     void startBuff();
-    void completedTiming(int removed,int unknown);
+    void completedTiming(int unknown);
+    bool nextTrial();
+    std::string progress()const;
     void failRun(std::string message);
     void afterReplay();
     void finishVerified();
@@ -234,6 +250,7 @@ struct Session : CCNode {
     void inspectCandidates(std::vector<GameObject*>& list,int& count,int start);
     void sampleContacts(PlayerObject* p);
     void finishContacts(PlayerObject* p);
+    CCArray* filterBeam(CCArray* hazards,Box beam);
     void findBuried(Guard& route);
     bool reposition(GameObject* o,Spot target);
     bool correctContacts(Guard const& route);

@@ -197,29 +197,67 @@ void recordedBypass(){
     s.queues[1]={{.001}};
     s.indexReplay();assert(!s.replayHz);
 }
+// Echo runs physics in its own batches, before updateEditor. One redraw then
+// has to run many of them, without skipping a check or passing the end.
 void deferredClock(){
-    Session s;
-    s.rate=20000;s.tps=240;
-    for(int i=0;i<1200;++i)s.tape.tick(.00005f);
-    s.tape.frames={.02f,.02f,.02f};
-    s.tape.frameEnds={-1,399,799};
-    s.indexReplay();
-    assert(s.deferred && s.replayHz==20000);
-    assert((s.tape.frameEnds==std::vector<int>{399,799,1199}));
-    s.frame=0;s.tick=-1;
-    for(int i=0;i<3;++i){
-        int old=s.tick;
-        assert(s.replayFrame()==.02f);
-        assert(!s.exhausted());
-        s.tick+=400;
-        assert(s.acknowledgeFrame(old));
+    Session s;route(s);
+    s.tape.frameEnds.assign(s.tape.frames.size(),0);
+    s.late=true;s.indexReplay();
+    assert(s.deferred && s.tape.frameEnds.empty());
+    int batches=0,size=7,dieAt=-1,at=-1;
+    auto batch=[&]{
+        ++batches;
+        for(int i=0;i<size;++i){
+            s.onCommand(dt);
+            if(s.previousEnd==-2 || s.failTick>=0 || !s.failure.empty())continue;
+            at=s.tick;s.playInputs();
+            auto const& box=s.tape.steps[s.tick].primary;
+            s.collision(0,box,box,s.tick==dieAt);
+        }
+    };
+    auto begin=[&](std::vector<Trial> jobs,int index){
+        s.trials=std::move(jobs);s.stage=Session::Stage::timing;s.mode=Mode::test;
+        s.testIndex=index;s.ed.m_playbackMode=PlaybackMode::Not;s.begin();
+        assert(s.running && s.resume.outerClock);
+        batches=0;at=-1;s.resume.taken.clear();
+    };
+    begin({{}},0);s.resume.enabled=true;
+    s.drive(batch);
+    // Slowed down only by the time budget: far more than one batch per redraw.
+    assert(batches>1);
+    for(int i=0;i<200 && s.tick<159;++i)s.drive(batch);
+    assert(s.tick==159 && at==159 && s.failure.empty() && s.failTick<0);
+    assert(s.cursor==2 && s.seen==1);
+    assert(s.resume.taken.size()>=15);
+    for(size_t i=0;i<s.resume.taken.size();++i){
+        auto b=s.resume.taken[i];
+        assert(b.tick==int(i+1)*size-1 && b.frame==int(i)+1);
     }
-    assert(s.exhausted());
-    s.mode=Mode::test;s.seen=1;
-    s.onCommand(.00005f);
-    assert(s.failure.empty() && s.tick==1199 && s.previousEnd==-2);
-    s.previousEnd=799;s.seen=0;s.onCommand(.00005f);
+    int done=batches;s.drive(batch);assert(batches==done);
+    // A death ends the slice in the batch that hit.
+    begin({{},{0,33,1,1,0}},1);dieAt=50;
+    for(int i=0;i<200 && s.failTick<0;++i)s.drive(batch);
+    assert(s.failTick==50 && batches==8 && s.failure.empty());
+    done=batches;s.drive(batch);assert(batches==done);
+    // A changed step length still fails the run.
+    begin({{}},0);dieAt=-1;
+    s.drive([&]{s.onCommand(dt*2);});
     assert(!s.failure.empty());
+    // A bypass that stops sending steps yields each redraw, then fails.
+    begin({{}},0);int calls=0;
+    s.drive([&]{++calls;});assert(calls==1 && !s.stalled());
+    s.progressed-=std::chrono::seconds(6);
+    assert(s.stalled() && !s.failure.empty());
+
+    Session q;q.mode=Mode::record;
+    for(int i=0;i<800;++i)q.onCommand(.00005f);
+    assert(q.late);
+    // Extra steps after a complete run are ignored, whatever ran them.
+    q.mode=Mode::test;q.deferred=false;q.running=true;q.tick=799;q.seen=1;q.previousEnd=399;
+    q.onCommand(.00005f);
+    assert(q.failure.empty() && q.tick==799 && q.previousEnd==-2);
+    q.manualStop();assert(q.mode==Mode::test && q.failure.empty());
+    Session w;w.mode=Mode::record;w.updating=true;w.onCommand(.00005f);assert(!w.late);
 }
 void invalidData(){
     for(double hz:{6000.,50000.}){
@@ -262,7 +300,11 @@ void invalidData(){
     int invalidCount=3;std::vector<GameObject*> list;
     v.inspectCandidates(list,invalidCount,0);assert(!v.failure.empty());
     Session w;route(w);w.startTiming();w.begin();
-    w.tick=0;w.damage();w.collision(0,{0,0,1,1},{0,0,1,1},true);w.afterReplay();
+    // An original that drifts gets two more tries before the run ends.
+    for(int i=0;i<3;++i){
+        assert(w.mode==Mode::test);if(i){w.ed.m_playbackMode=PlaybackMode::Not;w.begin();}
+        w.tick=0;w.damage();w.collision(0,{0,0,1,1},{0,0,1,1},true);w.afterReplay();
+    }
     assert(w.mode==Mode::idle && !w.reportReady && w.ed.history.count()==0);
 
     Session missing;route(missing);missing.startTiming();missing.begin();
@@ -280,8 +322,52 @@ void invalidData(){
     assert(report.reportCSV().empty());
     std::cout<<"Invalid dt, timestamps, end-of-tape, missed actions, corrupt collision lists and drift passed.\n";
 }
+// Buff has to reach the end of the route, whatever a single replay does.
+void keepsGoing(){
+    auto run=[](auto spoil){
+        auto s=std::make_unique<Session>();route(*s);
+        s->tape.inputs={{32},{40,1,true,false},{90},{100,1,true,false}};
+        s->startTiming();
+        for(int replays=0;s->mode==Mode::test;++replays){
+            assert(replays<60);
+            s->ed.m_playbackMode=PlaybackMode::Not;s->begin();assert(s->running);
+            s->tick=159;s->seen=1;s->cursor=int(s->actions.size());s->checksMade=160;
+            auto job=s->trials[s->testIndex];
+            if(job.which>=0)s->failTick=140;
+            spoil(*s,job);
+            s->afterReplay();
+        }
+        return s;
+    };
+    auto good=[](Session const& s){return std::count_if(s.checks.begin(),s.checks.end(),[](auto const& c){return c.oneFrame(true);});};
+    auto clean=run([](Session&,Trial){});
+    assert(clean->reportReady && good(*clean)==2);
+    // One bad replay is repeated and costs nothing.
+    int bad=0;
+    auto once=run([&](Session& s,Trial t){if(t.which==0 && t.side==1 && !bad++)s.failure="Replay diverged";});
+    assert(once->reportReady && bad==2 && good(*once)==2);
+    // A check that never works is left untested. The rest still finishes.
+    auto stuck=run([](Session& s,Trial t){if(t.which==0 && t.side==1)s.failure="Replay diverged";});
+    assert(stuck->reportReady && good(*stuck)==1 && stuck->checks[0].late==Result::untested);
+    // The game stops the playtest itself when the player dies.
+    Session d;route(d);d.startTiming();d.testIndex=1;d.begin();d.tick=60;
+    d.ed.m_playbackMode=PlaybackMode::Not;d.manualStop(true);
+    assert(d.mode==Mode::test && d.failTick==60 && d.failure.empty());
+    // The Stop button still ends the run.
+    Session u;route(u);u.startTiming();u.begin();u.tick=60;
+    u.ed.m_playbackMode=PlaybackMode::Not;u.manualStop(false);
+    assert(u.mode==Mode::idle && u.status.starts_with("Stopped"));
+    // A recording that ends in a crash keeps the route up to the crash.
+    Session c;route(c);c.mode=Mode::record;c.running=true;
+    c.tape.trim(150);c.crush();
+    for(int i=0;i<6;++i){c.tape.tick(dt);c.tape.sample(0,{1,1,9,9});}
+    c.crush();c.completeRecord();
+    assert(c.tape.steps.size()==149 && c.tape.inputs.size()==2);
+    std::cout<<"Bad replays, crushes and crashes never end the run early.\n";
+}
 }
 int main(){
+    sim::keepsGoing();
     sim::transactions();
     sim::interruption();
     sim::bypassFrames();

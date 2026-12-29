@@ -7,7 +7,7 @@
     },
     "id": "tickforge.tickforge",
     "name": "TickForge",
-    "version": "v2.0.0-beta.2",
+    "version": "v2.0.0-beta.6",
     "developer": "flawed",
     "description": "Buff and verify editor routes. Import Echo (.echo, .echo.json), Silicate (.slc, .slc1\u20133) and Eclipse (.gdr2, binary .gdr.json).",
     "settings": {
@@ -43,11 +43,11 @@
         },
         "spike-spacing": {
             "name": "Spike spacing (%)",
-            "description": "Space between neighboring corridor spikes as a percentage of the local player size. Lower values place more spikes. Timing tests can add extra spikes.",
+            "description": "Space between neighboring corridor spikes as a percentage of the local player size. Lower values place more spikes. Above 95 the player may fit through the gaps. Timing tests can add extra spikes.",
             "type": "int",
             "default": 89,
-            "min": 20,
-            "max": 95,
+            "min": 10,
+            "max": 300,
             "control": {
                 "slider": true,
                 "arrow-step": 1

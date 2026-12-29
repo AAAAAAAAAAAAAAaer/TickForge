@@ -76,111 +76,7 @@ bool Session::currentPaste()const {
         stamp()==builtStamp;
 }
 
-void Session::planReplacements() {
-    if(!extra || int(sizes.size())!=placed-extra || !currentPaste())return;
-    std::vector<Box> boxes;
-    std::unordered_map<uint64_t,std::vector<unsigned>> bins;
-    for(int i=0;i<placed;++i){
-        auto o=static_cast<GameObject*>(batch->m_objects->objectAtIndex(i));
-        if(!signature(o) || o->m_editorLayer!=hazardLayer || o->m_editorLayer2)return;
-        auto b=rect(o);if(!b.valid())return;
-        bins[id(cell(b.x()),cell(b.y()))].push_back(i);
-        boxes.push_back(b);
-    }
-    // Replace an old anchor only if its incident corridor gaps remain
-    // below the local player size. Check already substituted neighbors too.
-    auto links=[](Box a,Box b,Spot size,float limit){
-        float x=std::max({0.f,a.l-b.r,b.l-a.r})/size.x;
-        float y=std::max({0.f,a.b-b.t,b.b-a.t})/size.y;
-        return x*x+y*y<limit*limit;
-    };
-    std::vector<Box> anchors=boxes;
-    for(unsigned i=0;i<sizes.size();++i){
-        auto b=boxes[i];auto size=sizes[i];
-        std::vector<unsigned> neighbors,repairs;
-        for(int x=cell(b.l-size.x-shape.halfW);x<=cell(b.r+size.x+shape.halfW);++x)
-         for(int y=cell(b.b-size.y-shape.halfH);y<=cell(b.t+size.y+shape.halfH);++y){
-            auto it=bins.find(id(x,y));if(it==bins.end())continue;
-            for(auto k:it->second)if(k!=i){
-                if(k>=sizes.size()){
-                    if(links(b,boxes[k],size,spikeSpacing/100.f))repairs.push_back(k);
-                }else if(links(b,boxes[k],{std::min(size.x,sizes[k].x),std::min(size.y,sizes[k].y)},1.f))
-                    neighbors.push_back(k);
-            }
-         }
-        for(auto k:repairs){
-            bool ok=true;
-            for(auto j:neighbors){
-                Spot local{std::min(size.x,sizes[j].x),std::min(size.y,sizes[j].y)};
-                if(!links(boxes[k],anchors[j],local,.995f) ||
-                   !links(boxes[k],boxes[j],local,.995f)){ok=false;break;}
-            }
-            if(!ok)continue;
-            anchors[i]=boxes[k];
-            auto o=static_cast<GameObject*>(batch->m_objects->objectAtIndex(i));
-            member.emplace(o,unsigned(eligible.size()));eligible.push_back(o);
-            reduce.index.add(b);break;
-        }
-    }
-    if(eligible.empty())return;
-    reduce.existing=true;reduce.cover.keep.assign(eligible.size(),false);
-    reduce.required.assign(trials.size(),false);
-    for(unsigned i=0;i<trials.size();++i){
-        auto t=trials[i];if(t.which<0)continue;
-        if(t.row<0 || t.row>=int(checks.size())){resetReduction();return;}
-        auto& c=checks[t.row];
-        reduce.required[i]=(t.side<0?c.early:t.side>0?c.late:c.skipped)==Result::blocked;
-    }
-}
-
-// A surviving variation can still depend on one of the old anchors.
-// Reinstate its candidates, then verify the revised set from the start.
-void Session::protectRequired(bool blocked) {
-    if(reduce.existing && reduce.pass==Pass::normal && !blocked && reduce.required[testIndex]){
-        if(maskedHere.empty())std::fill(reduce.cover.keep.begin(),reduce.cover.keep.end(),true);
-        else for(auto k:maskedHere)reduce.cover.keep[k]=true;
-        restoreNeeded=true;
-    }
-    maskedHere.clear();
-}
-
-bool Session::repeatCleanup() {
-    if(!restoreNeeded)return false;
-    restoreNeeded=false;
-    if(reduce.cover.size()==int(eligible.size()))resetReduction();
-    maskedAt.clear();reduce.masked=false;startPass();return true;
-}
-
-int Session::commitReplacements() {
-    if(!reduce.existing)return 0;
-    if(!reduce.masked || !currentPaste() || !level->m_objects)return -1;
-    std::unordered_set<GameObject*> live;
-    for(unsigned i=0;i<level->m_objects->count();++i)
-        live.insert(static_cast<GameObject*>(level->m_objects->objectAtIndex(i)));
-    auto items=batch->m_objects;
-    std::vector<unsigned> cut;
-    for(unsigned i=0;i<sizes.size();++i){
-        auto o=static_cast<GameObject*>(items->objectAtIndex(i));
-        auto it=member.find(o);if(it==member.end() || reduce.cover.keep[it->second])continue;
-        if(!live.contains(o) || !signature(o) || locked(o) || o->m_editorLayer!=hazardLayer || o->m_editorLayer2 ||
-           !rect(o).same(reduce.index.boxes[it->second],0.f))return -1;
-        cut.push_back(i);
-    }
-    if(cut.size()!=eligible.size()-reduce.cover.size())return -1;
-    ui->deselectAll();
-    for(auto i=cut.rbegin();i!=cut.rend();++i){
-        auto o=static_cast<GameObject*>(items->objectAtIndex(*i));
-        resume.clear();level->removeObject(o,true);
-        items->removeObjectAtIndex(*i);
-    }
-    placed-=int(cut.size());sizes.clear();
-    level->m_groupsChanged=true;builtStamp=stamp();
-    ui->updateButtons();ui->updateObjectInfoLabel();
-    return int(cut.size());
-}
-
 void Session::resetReduction() {
-    maskedHere.clear();maskedAt.clear();restoreNeeded=false;
     reduce=Reduction{};eligible.clear();member.clear();
 }
 
@@ -237,6 +133,12 @@ bool Session::prepare(bool old) {
     return true;
 }
 
+bool Session::masked(GameObject* o)const {
+    if(!reduce.existing || reduce.pass==Pass::normal || reduce.pass==Pass::reference)return false;
+    auto it=member.find(o);
+    return it!=member.end() && reduce.suppress(it->second);
+}
+
 void Session::maskCandidates(std::vector<GameObject*>& hazards,int& count,int start) {
     // Only the temporary hazard list for this collision call is filtered.
     // Leave the level, the group state and all other objects untouched.
@@ -245,21 +147,8 @@ void Session::maskCandidates(std::vector<GameObject*>& hazards,int& count,int st
     }
     int out=start;
     for(int i=start;i<count;i++){
-        auto o=hazards[i];
-        auto it=member.find(o);
-        if(it!=member.end() && (reduce.pass==Pass::normal?!reduce.cover.keep[it->second]:reduce.suppress(it->second))){
-            if(reduce.pass==Pass::normal){
-                // Long contacts can revisit the same spike every physics tick.
-                if(maskedAt.size()!=eligible.size())maskedAt.assign(eligible.size(),-1);
-                if(maskedAt[it->second]!=testIndex){
-                    maskedAt[it->second]=testIndex;
-                    maskedHere.push_back(it->second);
-                }
-            }
-            reduce.masked=true;
-            continue;
-        }
-        hazards[out++]=o;
+        if(masked(hazards[i])){reduce.masked=true;continue;}
+        hazards[out++]=hazards[i];
     }
     count=out;
 }

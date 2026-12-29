@@ -43,7 +43,7 @@ void simulate(int tps,bool identical,bool createOutline,bool drift){
         s.checksMade=240;s.nativeLists=true;s.afterReplay();
     }
     std::cout<<s.status<<"  trials="<<count<<" extra="<<s.extra<<"\n";
-    if(drift){assert(!s.hasBaseline && !s.reportReady && count==1);return;}
+    if(drift){assert(!s.hasBaseline && !s.reportReady && count==3);return;}
     assert(s.reportReady && int(s.windows.size())==s.liveCount);
     assert(s.liveCount==((identical || tps==144 || tps==360)?0:2));
     assert(s.hasBaseline);

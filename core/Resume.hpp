@@ -27,9 +27,11 @@ struct ResumePlan {
     // Resolve each changed command and each real input onto the recording's
     // frame index. Several adjacent presses can share one immutable base and
     // differ only by their deterministic tape/queue slice.
-    void schedule(Tape const& tape,std::span<const int> commands,unsigned maxPoints){
-        if(tape.frameEnds.empty() || tape.frameEnds.size()!=tape.frames.size() ||
-           !std::is_sorted(tape.frameEnds.begin(),tape.frameEnds.end()))return;
+    void schedule(Tape const& tape,std::span<const int> commands,unsigned maxPoints,bool loose=false){
+        // loose: a TPS bypass picks the batch sizes, so there is no frame index.
+        // Any batch end up to the step before a command is a usable base.
+        if(!loose && (tape.frameEnds.empty() || tape.frameEnds.size()!=tape.frames.size() ||
+           !std::is_sorted(tape.frameEnds.begin(),tape.frameEnds.end())))return;
         capacity=std::clamp(maxPoints,1u,maxAnchors);
         auto const& ends=tape.frameEnds;
         auto anchor=[&](int i){
@@ -38,6 +40,7 @@ struct ResumePlan {
         };
         auto pos=ends.begin();
         for(int tick:commands){
+            if(loose){anchor(tick-1);continue;}
             pos=std::lower_bound(pos,ends.end(),tick);
             if(pos!=ends.begin())anchor(pos[-1]);
             if(pos!=ends.end())anchor(*pos);
@@ -51,13 +54,15 @@ struct ResumePlan {
         }
         points.reserve(wanted.size());
     }
-    bool due(int tick)const{
+    // lead is how far the next boundary may lie ahead. Take this one if a later
+    // boundary could overshoot the command.
+    bool due(int tick,int lead=0)const{
         if(points.size()>=capacity || (!points.empty() && tick<=points.back().tick))return false;
-        return wanted.empty()?tick>=next:nextWanted<wanted.size() && tick>=wanted[nextWanted];
+        return wanted.empty()?tick>=next:nextWanted<wanted.size() && tick+lead>=wanted[nextWanted];
     }
-    void add(Boundary b){
+    void add(Boundary b,int lead=0){
         points.push_back(b);next=b.tick+stride;
-        while(nextWanted<wanted.size() && wanted[nextWanted]<=b.tick)++nextWanted;
+        while(nextWanted<wanted.size() && wanted[nextWanted]<=b.tick+lead)++nextWanted;
     }
     static int branch(Tape const& tape,Trial t){
         return t.which<0 || t.which>=int(tape.inputs.size()) || t.at<0 ||

@@ -63,8 +63,9 @@ void replay(Session& s,int period,int fault){
             if(fault==7 && s.reduce.pass==Pass::verify && alt && job.which==0)hit=false;
             // Force an initial survivor to trigger a repair and final verification.
             if((fault==8 || fault==9) && !s.verifying && !s.retried && job.which==0 && job.side==-1)hit=false;
-            if(fault==8 && s.verifying && alt && job.which==0 && !job.side)hit=false;
-            if(fault==9 && s.verifying && !alt && s.testIndex>0 && i==20)hit=true;
+            // A second look must skip clicks that already have a lethal spike.
+            if(fault==8 && s.verifying && alt)assert(false);
+            if(fault==9 && (s.verifying || s.extra) && !alt && s.testIndex>0 && i==20)hit=true;
             if(fault==10 && s.stage==Session::Stage::finalRun && i==85)hit=true;
             if(fault==2 && alt && i>=at+3)hit=true; // a natural death
             if(fault==3 && s.reduce.pass==Pass::verify && !alt && i==10)y+=1;
@@ -85,7 +86,7 @@ void pruneTests(){
         auto other=s.spike({900,600},r);
         int before=s.ed.live;
         if(f==5)other->m_isHide=false;
-        if(f==6)s.tps=144;
+        if(f==6)s.tps=7000;
         if(f==5 || f==6){
             assert(!s.prepare(true) && s.ed.live==before);continue;
         }
@@ -139,10 +140,10 @@ void pruneTests(){
     for(int f:{8,9}){
         Session s;load(s,3200,700);s.guarded=true;
         assert(s.build());s.audit();replay(s,700,f);
-        assert(s.verifying);
         if(f==8){
-            assert(s.reportReady && s.liveCount==1 && s.windows==std::vector<int>{1});
-            assert(s.checks[0].locked() && s.checks[0].skipped==Result::open);
+            assert(s.verifying && s.extra==1);
+            assert(s.reportReady && s.liveCount==2 && s.windows.size()==2);
+            assert(s.checks[0].repaired && s.checks[0].skipped==Result::blocked);
         }else assert(!s.reportReady && s.windows.empty() && !s.hasBaseline);
     }
     for(bool old:{false,true}){

@@ -166,9 +166,15 @@ using LevelEditorLayer=Editor;
 using GJBaseGameLayer=Editor;
 using EditorUI=Editor;
 struct NativeResume {
-    bool enabled=false;
+    bool enabled=false,coldOnce=false,outerClock=false;
+    char const* why="";
+    std::vector<Boundary> taken;
+    size_t points()const{return taken.size();}
+    std::string limits()const{return {};}
+    static constexpr int maxFailures=3;
+    void rebase(Editor*){}
     int skipped=0,failures=0,count=0,reused=0,checkAt=-1;
-    void capture(Editor*,Boundary){}
+    void capture(Editor*,Boundary b,int){taken.push_back(b);}
     bool restore(Editor*,Tape const&,Trial,auto const&,Boundary&){return false;}
     bool before(Editor*,Tape const&,int,auto const&,Boundary&){return false;}
     void clear(){enabled=false;skipped=0;checkAt=-1;}

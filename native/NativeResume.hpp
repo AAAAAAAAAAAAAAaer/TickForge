@@ -74,18 +74,34 @@ struct NativeResume {
     bool enabled=false;
     int skipped=0,failures=0;
     uint64_t reused=0,count=0;
-    static constexpr size_t budget=48u*1024*1024;
+    static constexpr size_t budget=128u*1024*1024;
+    static constexpr int maxFailures=3;
+    bool coldOnce=false,reached=false;
+    // A TPS bypass owns the batches. GD's leftover time then only reflects where
+    // the last batch ended, and never decides how many steps run.
+    bool outerClock=false;
+    char const* why="";
     size_t bytes=0;
+    size_t points()const{return saved.size();}
+    std::string limits()const{
+        if(layout.limitID)return fmt::format(". They end at x {:.0f} because of object {}",layout.limitX,layout.limitID);
+        return saved.empty() && *why?fmt::format(". Blocked by {}",why):"";
+    }
+    InputState read(LevelEditorLayer* l)const{
+        auto s=InputState::read(l);
+        if(outerClock)s.remainder=0;
+        return s;
+    }
     void clear(){
-        enabled=false;checkAt=-1;skipped=0;compareAt=commandAt=bytes=0;
-        owner=other=nullptr;layer=nullptr;layout={};plan={};
+        enabled=coldOnce=reached=false;checkAt=-1;skipped=0;compareAt=commandAt=bytes=0;
+        owner=other=nullptr;layer=nullptr;layout={};plan={};why="";
         saved.clear();targets.clear();states.clear();commands.clear();
     }
     // The original run alone populates the cache. A variation or a corrected
     // run never becomes the input to a different trial.
     void prepare(LevelEditorLayer* l,Tape const& tape,int rate,bool use,std::vector<Trial> const& jobs){
         clear();
-        if(!use || failures>=2 || !l || tape.steps.empty() || jobs.size()<2)return;
+        if(!use || failures>=maxFailures || !l || tape.steps.empty() || jobs.size()<2)return;
         for(auto t:jobs)if(t.which>=0){
             int at=ResumePlan::branch(tape,t);
             if(at<0){clear();return;}
@@ -101,8 +117,29 @@ struct NativeResume {
         states.reserve(targets.size());commands.reserve(tape.inputs.size());
         plan.reset(tape,rate);
         auto capacity=unsigned((budget-validation)/(sizeof(NativePoint)+2*sizeof(PlayerCheckpoint)+8192+layout.estimate()));
-        plan.schedule(tape,targets,capacity);
+        plan.schedule(tape,targets,capacity,outerClock);
+        // Look for a rejoin soon after each click, not only at the next one.
+        if(validation<budget/16){
+            for(size_t i=targets.size();i--;)for(int ms:{4,25,100,300}){
+                int at=targets[i]+std::max(1,int(int64_t(rate)*ms/1000));
+                if(at<int(tape.steps.size()))targets.push_back(at);
+            }
+            std::sort(targets.begin(),targets.end());
+            targets.erase(std::unique(targets.begin(),targets.end()),targets.end());
+            states.reserve(targets.size());
+        }
         layer=l;enabled=true;
+    }
+    // Timing spikes are appended after every watched object and never touch the
+    // original route, so adding or removing the last one keeps each save state.
+    void rebase(LevelEditorLayer* l){if(enabled)layout.objectCount=l->m_objects->count();}
+    // A variation in the same state as the original at a later input has the
+    // same future. It survived, so the rest of the level need not be replayed.
+    bool rejoins(LevelEditorLayer* l,int tick,int after)const{
+        if(!enabled || tick<=after || states.size()!=targets.size())return false;
+        auto it=std::lower_bound(targets.begin(),targets.end(),tick);
+        if(it==targets.end() || *it!=tick || !InputState::readable(l))return false;
+        return read(l).rejoins(states[it-targets.begin()]);
     }
     bool check(LevelEditorLayer* l,int tick){
         if(!enabled || tick<0)return true;
@@ -111,9 +148,10 @@ struct NativeResume {
             if(compareAt>=targets.size() || tick>targets[compareAt])return false;
             if(tick<targets[compareAt])return true;
             if(!InputState::readable(l))return false;
-            auto actual=InputState::read(l);
+            auto actual=read(l);
             auto const& expected=states[compareAt];
             if(expected!=actual){
+                why=actual.differs(expected);
                 // An FPS/TPS bypass can introduce a sub-nanosecond residual.
                 // Resynchronize only this accumulator and only after every
                 // other field and the recorded tick duration match exactly.
@@ -128,7 +166,7 @@ struct NativeResume {
         }
         if(states.size()<targets.size() && targets[states.size()]==tick){
             if(!InputState::readable(l)){clear();return true;}
-            states.push_back(InputState::read(l));
+            states.push_back(read(l));
         }
         return true;
     }
@@ -138,17 +176,20 @@ struct NativeResume {
             if(checkAt<0 || commandAt>=commands.size())return true;
             auto& expected=commands[commandAt];
             if(expected.tick>tick)return true;
-            if(expected.tick!=tick || expected.cursor!=cursor || !InputState::readable(l) ||
-               expected.state!=InputState::read(l))return false;
+            if(expected.tick!=tick || expected.cursor!=cursor || !InputState::readable(l)){why="input order";return false;}
+            auto actual=read(l);
+            if(expected.state!=actual){why=actual.differs(expected.state);return false;}
             ++commandAt;return true;
         }
         if(!commands.empty() && cursor==commands.back().cursor)return true;
         if(!InputState::readable(l)){clear();return true;}
-        commands.push_back({tick,cursor,InputState::read(l)});
+        commands.push_back({tick,cursor,read(l)});
         return true;
     }
-    void capture(LevelEditorLayer* l,Boundary b){
-        if(!enabled || b.tick>=targets.back() || !plan.due(b.tick))return;
+    void capture(LevelEditorLayer* l,Boundary b,int lead=0){
+        if(!enabled)return;
+        reached=reached || layout.beyond(l);
+        if(reached || b.tick>=targets.back() || !plan.due(b.tick,lead))return;
         auto p=l->m_player1;auto& g=l->m_gameState;
         if(!InputState::readable(l) || layer!=l || (owner && (p!=owner || other!=l->m_player2))){
             clear();return;
@@ -159,15 +200,15 @@ struct NativeResume {
            std::any_of(g.m_gameEventTriggers.begin(),g.m_gameEventTriggers.end(),
                [](auto const& event){return !event.second.empty();}) || !g.m_stateObjects.empty() ||
            g.m_activatedObjectIDs.size()>4096 || g.m_gameObjectPhysics.size()>512 ||
-           l->m_queuedButtons.size()>4096)return;
+           l->m_queuedButtons.size()>4096){why="active triggers";return;}
         size_t cost=sizeof(NativePoint)+sizeof(PlayerCheckpoint)*(1+(g.m_isDualMode || layout.twoPlayer))+
             layout.estimate()+8192+g.m_activatedObjectIDs.size()*80+g.m_gameObjectPhysics.size()*256+
             g.m_positionHistory.size()*sizeof(float)+l->m_queuedButtons.size()*sizeof(l->m_queuedButtons[0]);
-        if(bytes+cost>budget)return;
+        if(bytes+cost>budget){why="the memory limit";return;}
         auto point=std::make_unique<NativePoint>(l);
-        if(!point->take(l,layout,saved.empty()?nullptr:saved.back().get()))return;
+        if(!point->take(l,layout,saved.empty()?nullptr:saved.back().get())){why="the player or object state";return;}
         owner=p;other=l->m_player2;bytes+=cost;
-        plan.add(b);saved.push_back(std::move(point));
+        plan.add(b,lead);saved.push_back(std::move(point));
     }
     bool restore(LevelEditorLayer* l,Tape const& tape,Trial job,auto const& actions,Boundary& out){
         if(!enabled || !owner || l!=layer || owner!=l->m_player1 || other!=l->m_player2 ||

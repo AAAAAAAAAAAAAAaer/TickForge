@@ -9,6 +9,7 @@ namespace forge {
 inline constexpr int defaultMargin = 13; // thousandths of one editor unit
 inline constexpr int maxMargin = 30000;
 inline constexpr int defaultSpacing = 89; // percentage of local player size
+inline constexpr int minSpacing = 10, maxSpacing = 300; // over 95 the player can fit through
 inline constexpr float fineGap = .00003f;
 
 // Use fixed-point in the UI so a saved value round-trips without depending on

@@ -54,7 +54,7 @@ void Session::onOpen(CCObject*) {
     if(distance!=spikeMargin || spacing!=spikeSpacing){
         spikeMargin=distance;spikeSpacing=spacing;
         resume.clear();reportReady=hasBaseline=false;windows.clear();
-        status="Spike settings changed. Check the route again.";
+        status="Spike settings changed. Press Buff to apply them.";
     }
     if(!recordCount && !placed)group=freeID();
     openDelay=0;panel(this);

@@ -13,7 +13,7 @@ bool Session::checking()const {return mode==Mode::record || originalJob();}
 
 void Session::resetRepairs() {
     stage=Stage::timing;repairOnly=scanned=false;contactData=0;
-    moved=deleted=cleanupCount=offGrid=checksMade=0;lastUnsafe=-1;firstUnsafe=INT32_MAX;
+    moved=deleted=offGrid=checksMade=0;lastUnsafe=-1;firstUnsafe=INT32_MAX;
     incidents.clear();unknownDeath=-1;assisted=false;passes=0;refreshing=false;refreshed.reset();
     drawIncidents();
     candidates.clear();contacts.clear();attempts.clear();constraints.clear();solidIndex={};
@@ -123,6 +123,29 @@ void Session::sampleContacts(PlayerObject* p) {
     }
 }
 
+// The spider beam reads hazards directly, before any collision list exists.
+// Hide the same spikes from it that this pass hides from collisions.
+CCArray* Session::filterBeam(CCArray* hazards,Box beam) {
+    bool scan=diagnostic();
+    if(!hazards || (!scan && !reduce.existing))return hazards;
+    auto visible=CCArray::create();
+    if(!visible)return hazards;
+    int at=mode==Mode::record?int(tape.steps.size())-1:tick;
+    for(unsigned i=0;i<hazards->count();++i){
+        auto o=static_cast<GameObject*>(hazards->objectAtIndex(i));
+        if(scan?!signature(o):!masked(o)){visible->addObject(o);continue;}
+        if(!scan){reduce.masked=true;continue;}
+        if(at<0)continue;
+        auto b=rect(o);auto part=beam;
+        part.b=std::max(beam.b,b.b-30);part.t=std::min(beam.t,b.t+30);
+        part.l=std::max(beam.l,b.l-30);part.r=std::min(beam.r,b.r+30);
+        auto& c=contacts[o];c.uid=o->m_uniqueID;c.type=o->m_objectID;
+        c.add(at,0,part,b);firstUnsafe=std::min(firstUnsafe,at);
+        markIncident(level->m_player1,o,at,b);
+    }
+    return visible;
+}
+
 void Session::finishContacts(PlayerObject* p) {
     sampleContacts(p);collecting=nullptr;
 }
@@ -137,7 +160,8 @@ void Session::findBuried(Guard& route) {
         if(o==level->m_player1 || o==level->m_player2 || !signature(o))continue;
         auto b=rect(o);
         if(!b.valid() || (!contacts.contains(o) && route.safe(b,36.f)))continue;
-        if(!solidIndex.safe(b,fineGap) || !route.safe(b,clearance())){
+        // Timing spikes may sit inside the margin. Only real contact is a fault.
+        if(!solidIndex.safe(b,fineGap) || !route.safe(b,fineGap)){
             auto& c=contacts[o];c.solid=true;
             if(c.earliest==INT32_MAX)c.hazard=b;
             c.uid=o->m_uniqueID;c.type=o->m_objectID;
@@ -146,6 +170,37 @@ void Session::findBuried(Guard& route) {
         old=true;
     }
     repairOnly=old;
+}
+
+// Remove this group's hidden spikes along the route. Anything else is left alone.
+bool Session::clearCorridor() {
+    Guard route;
+    if(!route.protect(tape)){status="Missing collision samples. Record again.";return false;}
+    std::unordered_set<GameObject*> own;
+    if(batch && batch->m_objects)for(unsigned i=0;i<batch->m_objects->count();++i)
+        own.insert(static_cast<GameObject*>(batch->m_objects->objectAtIndex(i)));
+    auto old=CCArray::create();
+    if(!old){status="Cannot allocate undo storage. Nothing changed.";return false;}
+    auto all=level->m_objects;
+    for(unsigned i=0;i<all->count();++i){
+        auto o=static_cast<GameObject*>(all->objectAtIndex(i));
+        if(o==level->m_player1 || o==level->m_player2 || !signature(o) ||
+           (!own.contains(o) && route.safe(rect(o),36.f)))continue;
+        if(locked(o)){status=fmt::format("Spikes in group {} are on a locked layer. Nothing changed.",group);return false;}
+        old->addObject(o);
+    }
+    if(old->count()){
+        auto undo=UndoObject::createWithArray(old,UndoCommand::DeleteMulti);
+        if(!undo){status="Undo unavailable. Nothing changed.";return false;}
+        for(unsigned i=0;i<old->count();++i)contacts.erase(static_cast<GameObject*>(old->objectAtIndex(i)));
+        std::erase_if(incidents.rows,[](auto const& row){return row.generated;});incidents.latest.clear();
+        ui->deselectAll();removeBatch(old);level->addToUndoList(undo,false);
+        level->m_groupsChanged=true;ui->updateButtons();ui->updateObjectInfoLabel();
+    }
+    resume.clear();batch=nullptr;placed=extra=0;hazardLayer=0;
+    repairOnly=false;trimmed=-1;reportReady=hasBaseline=false;windows.clear();
+    builtStamp=stamp();
+    return true;
 }
 
 bool Session::reposition(GameObject* o,Spot target) {
@@ -208,25 +263,12 @@ bool Session::correctContacts(Guard const& route) {
         // Escalate only on a repeated native hit, including sub-ULP rounding.
         float pad=clearance()+(std::ldexp(fineGap,std::min(tries*2u,16u))-fineGap);
         auto answer=closestClear(from,b,route,&extraBoxes,pad);
-        // Never treat time or search exhaustion as proof that deletion is
-        // necessary. A repeated live contact gets a fresh measured constraint.
-        if(tries>=10 && answer.result!=Correction::impossible){
-            status=fmt::format("Hazard {} still changes at F{}. No verified result.",c.uid,c.earliest);return false;
-        }
-        if(answer.result==Correction::incomplete){
-            status=fmt::format("Could not resolve hazard {}. Kept it in place.",c.uid);return false;
-        }
-        if(answer.result==Correction::impossible){
-            // Failure with enlarged clearance does not prove that the base
-            // milligrid has no valid position.
-            if(tries){
-                status="No position at the wider clearance. Hazard kept.";return false;
-            }
+        // Every hazard here is a generated spike. Drop one that has no safe spot
+        // or keeps hitting, so the recorded route always survives in the end.
+        if(answer.result!=Correction::found || tries>=4 || passes>=8 ||
+           (answer.position.x==from.x && answer.position.y==from.y)){
             if(!owned.contains(o))oldDeletes->addObject(o);
             cut.insert(o);continue;
-        }
-        if(answer.position.x==from.x && answer.position.y==from.y){
-            status=fmt::format("Unresolved contact at F{} with hazard {}. Check movement triggers.",c.earliest,c.uid);return false;
         }
         if(!owned.contains(o))oldMoves->addObject(o);
         move.push_back({o,from,answer.position,pad});
@@ -277,9 +319,9 @@ bool Session::correctContacts(Guard const& route) {
             auto o=static_cast<GameObject*>(items->objectAtIndex(i));
             if(!cut.contains(o))continue;
             level->removeObject(o,true);items->removeObjectAtIndex(i);
-            if(i>=placed-extra)--extra;--placed;
+            if(i>=placed-extra)--extra;
+            --placed;
         }
-        sizes.clear();
     }
     for(auto& q:move){
         ++attempts[q.o->m_uniqueID];auto pos=q.o->getRealPosition();
