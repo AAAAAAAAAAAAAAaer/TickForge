@@ -221,6 +221,7 @@ void Session::launchMacro(Macro input) {
 }
 
 void Session::record() {
+    refreshAlphaLayers();
     crushed=-1;replayHz=0;deferred=updating=late=false;previousEnd=-1;source={};importRate=0;importRateChecked=false;resetRepairs();resume.clear();
     resume.failures=0;resume.count=resume.reused=0;
     trimmed=-1;readOnly=false;builtStamp=0;

@@ -7,7 +7,7 @@
     },
     "id": "tickforge.tickforge",
     "name": "TickForge",
-    "version": "v2.0.0-beta.6",
+    "version": "v2.0.0-beta.7",
     "developer": "flawed",
     "description": "Buff and verify editor routes. Import Echo (.echo, .echo.json), Silicate (.slc, .slc1\u20133) and Eclipse (.gdr2, binary .gdr.json).",
     "settings": {

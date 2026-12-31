@@ -77,6 +77,7 @@ void transactions(){
     Session other;route(other);
     other.hazardLayer=4;other.group=18;Box shape;
     auto adjacent=other.spike({90,109},shape);
+    adjacent->m_isHide=true;
     auto block=other.ed.createObject(8,{90,109},true);
     block->m_objectType=GameObjectType::Solid;
     other.group=19;other.recordStamp=other.stamp();

@@ -3,6 +3,7 @@
 namespace tf {
 
 bool Session::collectGroup(Guard const& range) {
+    refreshAlphaLayers();
     // Never expand a current-session selection to other objects in its group.
     std::unordered_set<GameObject*> own;
     if(batch && batch->m_objects){
@@ -72,7 +73,7 @@ bool Session::applyTrim() {
 bool Session::currentPaste()const {
     return batch && batch->m_objects && level->m_undoObjects && level->m_undoObjects->count() &&
         level->m_undoObjects->lastObject()==static_cast<UndoObject*>(batch) &&
-        level->m_playbackMode==PlaybackMode::Not && batch->m_objects->count()==unsigned(placed) &&
+        level->m_playbackMode==PlaybackMode::Not && batchSpikeCount()==unsigned(placed) &&
         stamp()==builtStamp;
 }
 
@@ -157,7 +158,7 @@ void Session::maskCandidates(std::vector<GameObject*>& hazards,int& count,int st
 // failed, retain coverage only for observed kills. Recheck that smaller
 // set in the editor with the same safeguards as a saved-group trim.
 bool Session::refine() {
-    if(!batch || !batch->m_objects || int(batch->m_objects->count())!=placed ||
+    if(!batch || !batch->m_objects || int(batchSpikeCount())!=placed ||
        placed!=reduce.cover.size())return false;
     Coverage actual;
     actual.hits.resize(trials.size());

@@ -220,7 +220,7 @@ struct Sheet final : Window {
         if(only){noteText("Choose a timing test before trimming.",gold);return;}
         if(!save() || stale)return;
         if(!s->previewTrim()){noteText(s->status,coral);return;}
-        auto msg=fmt::format("Test <cy>{}</c> hidden spikes in group <cy>{}</c>? "
+        auto msg=fmt::format("Test <cy>{}</c> corridor spikes in group <cy>{}</c>? "
             "Trim can open gaps. Use a dedicated group. Older spikes have no ownership tag.\n\n"
             "Only the tested {} are protected. Undo restores the removed spikes.",
             s->eligible.size(),s->group,includeUp?"presses and releases":"presses");

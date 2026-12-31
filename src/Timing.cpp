@@ -55,7 +55,7 @@ bool Session::buff() {
     if(group<1 || group>9999){status="Enter a group from 1 to 9999.";return false;}
     if(!gridded()){status="No press has both target ticks. Match physics TPS and leave room around clicks.";return false;}
     bool changed=stamp()!=(hasEdits()?builtStamp:recordStamp);
-    if(!clearCorridor())return false;
+    if(!alphaGroupAvailable() || !clearCorridor())return false;
     if(changed){
         if(!recheck(true))return false;
         rebuild=true;return true;
@@ -82,6 +82,7 @@ bool Session::recheck(bool repair) {
         batch=nullptr;placed=extra=0;trimmed=-1;hazardLayer=0;
     }
     resetReduction();resume.clear();resetRepairs();original.reset();
+    refreshAlphaLayers();
     readOnly=!repair;repairOnly=repair;refreshing=true;
     builtStamp=stampNow;
     checks.clear();windows.clear();trials.clear();liveCount=0;

@@ -28,7 +28,7 @@ void replay(Session& s,int period,int fault){
         assert(++calls<800);
         if(objects!=ed.live){
             objects=ed.live;bins.clear();
-            for(auto& ptr:ed.store)if(ptr->present){
+            for(auto& ptr:ed.store)if(ptr->present && ptr->m_objectID==8){
                 Box r=rect(ptr.get());
                 for(int i=cell(r.l);i<=cell(r.r);++i)bins[i].push_back(ptr.get());
             }
@@ -85,7 +85,7 @@ void pruneTests(){
         Box r;
         auto other=s.spike({900,600},r);
         int before=s.ed.live;
-        if(f==5)other->m_isHide=false;
+        if(f==5)other->m_hasNoGlow=false;
         if(f==6)s.tps=7000;
         if(f==5 || f==6){
             assert(!s.prepare(true) && s.ed.live==before);continue;
@@ -109,7 +109,7 @@ void pruneTests(){
         Session s;load(s,3200,700);
         assert(s.prepare(false));
         replay(s,700,7);
-        assert(s.ed.live==2 && s.placed==2 && s.hasBaseline && s.ed.history.count()==2);
+        assert(s.ed.live==3 && s.placed==2 && s.hasBaseline && s.ed.history.count()==2);
         assert(!s.checks[0].locked() && s.checks[1].locked());
         std::cout<<"Recheck after an ineffective placement. "<<s.status<<std::endl;
     }
@@ -119,7 +119,7 @@ void pruneTests(){
         assert(initial>0 && initial<1000);
         s.audit();assert(s.trials.size()==95);
         replay(s,820,0);
-        assert(s.hasBaseline && s.ed.history.count()==1 && s.ed.live==s.placed);
+        assert(s.hasBaseline && s.ed.history.count()==1 && s.ed.live==s.placed+1);
         assert(s.reportReady && s.liveCount==31 && s.windows.size()==31);
         for(auto c:s.checks)assert(c.locked() && c.skipped==Result::blocked);
         auto stamp=s.stamp();
@@ -153,7 +153,7 @@ void pruneTests(){
         int before=s.ed.live;
         assert(s.prepare(old));replay(s,820,0);
         std::cout<<"6000 TPS, "<<before<<" before. "<<s.status<<std::endl;
-        assert(s.hasBaseline && s.placed>0 && s.placed<=62 && s.ed.live==s.placed);
+        assert(s.hasBaseline && s.placed>0 && s.placed<=62 && s.ed.live==s.placed+1);
         assert(s.checks.size()==31);
         for(auto& check:s.checks)assert(check.locked());
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-beta.7
+
+- Hide newly generated spikes during play with a zero-opacity Alpha trigger at the beginning of the level. The spikes stay editable with Hide turned off.
+- Keep the trigger in the original paste Undo, reuse it on rebuild, and reject groups containing unrelated objects or conflicting Alpha triggers.
+- Continue to recognize older corridors that use the Hide flag.
+
 ## 2.0.0-beta.6
 
 - Keep going when a mistimed click crushes the player into a block. Geometry Dash ended the playtest and Buff took that for the Stop button.

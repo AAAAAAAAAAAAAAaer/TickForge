@@ -8,6 +8,7 @@ void recoveryTests(){
     s.group=70;s.hazardLayer=5;s.guarded=true;
     auto spawn=[&](float x,float y){Box r;return s.spike({x,y},r);};
     auto a=spawn(96,181),b=spawn(96,182),buried=spawn(135,200),unrelated=spawn(850,820);
+    for(auto o:{a,b,buried,unrelated})o->m_isHide=true; // Legacy corridor
     auto solid=s.ed.createObject(1+7,{135,200},true);solid->m_objectType=GameObjectType::Solid;
     auto player=spawn(96,181);s.ed.m_player2=player;
     s.mode=Mode::record;
@@ -29,7 +30,7 @@ void recoveryTests(){
     s.queueSpecial(Session::Stage::finalRun,0);
     s.failTick=200;s.afterReplay();
     assert(s.stage==Session::Stage::diagnose && !s.reportReady && s.firstUnsafe==200);
-    auto late=spawn(120,195);s.builtStamp=s.stamp();
+    auto late=spawn(120,195);late->m_isHide=true;s.builtStamp=s.stamp();
     auto& contact=s.contacts[late];contact.uid=late->m_uniqueID;contact.type=8;
     contact.add(230,0,rect(late),rect(late));pass();
     assert(s.stage==Session::Stage::local && s.moved==4);
@@ -48,7 +49,8 @@ void recoveryTests(){
         auto block=q.ed.createObject(8,{122,204},true);
         block->m_objectType=slope?GameObjectType::Slope:GameObjectType::Solid;
         q.rebuildSolids();assert(q.build());
-        for(auto o:q.batch->m_objects->items)assert(!rect(static_cast<GameObject*>(o)).touches(rect(block)));
+        for(auto o:q.batch->m_objects->items)if(static_cast<GameObject*>(o)->m_objectID==8)
+            assert(!rect(static_cast<GameObject*>(o)).touches(rect(block)));
         q.suggestion=Spot{122,204};assert(!q.tighten());
     }
 }
@@ -70,14 +72,14 @@ void layerTests(){
     assert(s.tighten() && ed.history.count()==1);
     for(auto obj:first->m_objects->items){
         auto o=static_cast<GameObject*>(obj);
-        assert(o->m_editorLayer==5 && !o->m_editorLayer2 && o->group==7);
+        assert(o->m_editorLayer==5 && !o->m_editorLayer2 && (o->group==7 || o->m_objectID==1007));
     }
     // Place a new batch in the same level. Leave the first one unchanged.
     s.batch=nullptr;s.placed=s.extra=0;s.hazardLayer=0;s.group=8;
     assert(s.build() && s.hazardLayer==6 && ed.history.count()==2);
     for(auto obj:s.batch->m_objects->items){
         auto o=static_cast<GameObject*>(obj);
-        assert(o->m_editorLayer==6 && o->m_editorLayer2==0 && o->group==8);
+        assert(o->m_editorLayer==6 && o->m_editorLayer2==0 && (o->group==8 || o->m_objectID==1007));
     }
     for(auto obj:first->m_objects->items)assert(static_cast<GameObject*>(obj)->m_editorLayer==5);
     Session full;
@@ -94,6 +96,38 @@ void layerTests(){
     assert(!fault.build() && fault.ed.live==0 && !fault.ed.history.count());
     assert(fault.status.find("rejected editor layer")!=std::string::npos);
     std::cout<<"Editor layer selection, retries, repeat batches, exhaustion and rollback passed."<<std::endl;
+}
+void alphaTests(){
+    Session s;
+    load(s,3200,700);
+    assert(s.build() && s.batchSpikeCount()==unsigned(s.placed));
+    auto trigger=Session::startAlpha(static_cast<GameObject*>(s.batch->m_objects->lastObject()));
+    assert(trigger && trigger->m_targetGroupID==s.group && s.ed.m_triggersChanged);
+    auto spike=static_cast<GameObject*>(s.batch->m_objects->objectAtIndex(0));
+    assert(!spike->m_isHide && s.signature(spike));
+    s.suggestion=Spot{100,350};
+    assert(s.tighten() && s.batch->m_objects->lastObject()==trigger);
+    s.discardMiss();
+    assert(s.extra==0 && s.batch->m_objects->lastObject()==trigger);
+    assert(s.clearCorridor() && s.ed.live==1 && trigger->present);
+    assert(s.build() && s.ed.live==s.placed+1 && s.batch->m_objects->count()==unsigned(s.placed));
+
+    Session occupied;
+    load(occupied,3200,700);
+    auto foreign=occupied.ed.createObject(8,{40,60},true);
+    foreign->group=occupied.group;
+    assert(!occupied.build() && occupied.ed.live==1 && !occupied.ed.history.count());
+
+    Session conflict;
+    load(conflict,3200,700);
+    auto existing=static_cast<EffectGameObject*>(conflict.ed.createObject(1007,{15,105},true));
+    existing->m_targetGroupID=conflict.group;
+    assert(!conflict.build() && conflict.ed.live==1 && !conflict.ed.history.count());
+
+    Session rejected;
+    load(rejected,3200,700);
+    rejected.ed.rejectAlpha=true;
+    assert(!rejected.build() && rejected.ed.live==0 && !rejected.ed.history.count());
 }
 void simulate(int count,int fault){
     Session s;
@@ -115,25 +149,25 @@ void simulate(int count,int fault){
         std::cout<<s.status<<" Rollback passed.\n";
         return;
     }
-    assert(ok && s.placed>0 && ed.live==s.placed && ed.history.count()==1);
-    assert(!ed.store.front()->present && s.batch->m_objects->count()==unsigned(s.placed));
+    assert(ok && s.placed>0 && ed.live==s.placed+1 && ed.history.count()==1);
+    assert(!ed.store.front()->present && s.batchSpikeCount()==unsigned(s.placed));
     assert(s.shape.halfW==.75f && s.shape.halfH==1.5f && s.shape.oy==-.375f);
     if(fault==3)assert(!ed.store[2]->present);
     std::cout<<s.tape.steps.size()<<" steps, "<<s.tape.presses()<<" presses. "<<s.status<<"\n";
     if(count>50000){
         assert(s.tape.presses()==31 && s.placed>300 && s.placed<1300);
         bool upper=false,lower=false;
-        for(auto& a:ed.store)if(a->present){
-            assert(a->m_isHide && a->group==901 && s.original->safe(rect(a.get()),.004f));
+        for(auto& a:ed.store)if(a->present && a->m_objectID==8){
+            assert(!a->m_isHide && a->group==901 && s.original->safe(rect(a.get()),.004f));
             upper|=a->pos.y>175;lower|=a->pos.y<115;
         }
         assert(upper && lower);
     }
     s.suggestion=Spot{100,350};
-    assert(s.tighten() && ed.live==s.placed && ed.history.count()==1);
+    assert(s.tighten() && ed.live==s.placed+1 && ed.history.count()==1);
     assert(ed.store.back()->group==901 && ed.store.back()->pos.y==350);
     s.suggestion=Spot{s.tape.steps[50].primary.x(),s.tape.steps[50].primary.y()};
-    assert(!s.tighten() && ed.live==s.placed);
+    assert(!s.tighten() && ed.live==s.placed+1);
     s.removeBatch(s.batch->m_objects);
     assert(ed.live==0);
 }
@@ -141,6 +175,7 @@ void simulate(int count,int fault){
 int main(){
     sim::recoveryTests();
     sim::layerTests();
+    sim::alphaTests();
     sim::simulate(800,1);
     sim::simulate(800,2);
     sim::simulate(800,3);

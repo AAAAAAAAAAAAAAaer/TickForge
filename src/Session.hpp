@@ -47,6 +47,7 @@ struct Session : CCNode {
     int spikeMargin=defaultMargin,spikeSpacing=defaultSpacing;
     float clearance()const{return marginDistance(spikeMargin);}
     short hazardLayer=0;
+    std::array<short,10000> alphaLayers{};
     bool releases=false,damaged=false,inside=false,inject=false,ownStop=false;
     bool running=false,pending=false,invalid=false,hasBaseline=false;
     int openDelay=0,hold=0;
@@ -205,6 +206,14 @@ struct Session : CCNode {
     void findGates();
     bool tighten();
     void discardMiss();
+    static constexpr int alphaID=1007;
+    static constexpr float alphaStartX=1.f;
+    static EffectGameObject* startAlpha(GameObject* o);
+    void refreshAlphaLayers();
+    bool alphaGroupAvailable();
+    bool chooseAlphaLayer();
+    GameObject* createStartAlpha();
+    unsigned batchSpikeCount()const;
     bool signature(GameObject* o)const;
     bool locked(GameObject* o)const;
 

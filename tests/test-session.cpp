@@ -36,7 +36,7 @@ void simulate(int tps,bool identical,bool createOutline,bool drift){
             if(!identical)y+=s.ed.held?1.3f:-.4f;
             if(i==3&&drift)y+=.5f;
             auto r=square(i,y);bool hit=false;
-            for(auto& o:s.ed.store)if(o->present && rect(o.get()).touches(r)){hit=true;break;}
+            for(auto& o:s.ed.store)if(o->present && o->m_objectID==8 && rect(o.get()).touches(r)){hit=true;break;}
             s.collision(0,r,r,hit);
             if(hit || !s.failure.empty())break;
         }

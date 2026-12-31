@@ -22,7 +22,7 @@ void Session::resetRepairs() {
 
 bool Session::generated(GameObject* o) {
     return o && o->m_objectID==8 && o->m_objectType==GameObjectType::Hazard &&
-        o->m_isHide && o->m_hasNoGlow && o->m_isDontFade && o->m_isDontEnter &&
+        o->m_hasNoGlow && o->m_isDontFade && o->m_isDontEnter &&
         o->m_groupCount==1 && o->m_linkedGroup<=0 && !o->m_isDecoration && !o->m_isNoTouch &&
         std::abs(o->m_customScaleX-.25f)<.0001f && std::abs(o->m_customScaleY-.25f)<.0001f &&
         std::abs(o->m_startRotationX)<.0001f && std::abs(o->m_startRotationY)<.0001f;
@@ -174,6 +174,7 @@ void Session::findBuried(Guard& route) {
 
 // Remove this group's hidden spikes along the route. Anything else is left alone.
 bool Session::clearCorridor() {
+    refreshAlphaLayers();
     Guard route;
     if(!route.protect(tape)){status="Missing collision samples. Record again.";return false;}
     std::unordered_set<GameObject*> own;
@@ -348,6 +349,7 @@ bool Session::prime() {
     // A rejected previous plan must not leave inferred buried objects or
     // search constraints attached to the next group the user selects.
     std::erase_if(contacts,[](auto const& pair){return pair.second.earliest==INT32_MAX;});
+    refreshAlphaLayers();
     if(!onlyGenerated())return false;
     for(auto& [object,contact]:contacts)contact.solid=false;
     constraints.clear();attempts.clear();repairOnly=scanned=false;hazardLayer=0;

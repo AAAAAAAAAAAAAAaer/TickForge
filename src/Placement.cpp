@@ -35,6 +35,82 @@ short Session::freeHazardLayer()const {
     return 0;
 }
 
+EffectGameObject* Session::startAlpha(GameObject* object) {
+    if(!object || object->m_objectID!=alphaID || !object->m_isTrigger ||
+       object->m_editorLayer<=0 || object->m_editorLayer2 || object->m_groupCount ||
+       std::abs(object->getRealPosition().x-alphaStartX)>.002f)return nullptr;
+    auto trigger=geode::cast::typeinfo_cast<EffectGameObject*>(object);
+    if(!trigger || trigger->m_isSpawnTriggered || trigger->m_isTouchTriggered ||
+       trigger->m_isMultiTriggered || trigger->m_opacity!=0.f || trigger->m_duration!=0.f)return nullptr;
+    return trigger;
+}
+
+void Session::refreshAlphaLayers() {
+    alphaLayers.fill(0);
+    auto objects=level->m_objects;
+    for(unsigned i=0;objects && i<objects->count();++i){
+        auto trigger=startAlpha(static_cast<GameObject*>(objects->objectAtIndex(i)));
+        if(!trigger || trigger->m_targetGroupID<1 || trigger->m_targetGroupID>=int(alphaLayers.size()))continue;
+        auto& layer=alphaLayers[trigger->m_targetGroupID];
+        layer=layer==0?trigger->m_editorLayer:-1;
+    }
+}
+
+bool Session::alphaGroupAvailable() {
+    refreshAlphaLayers();
+    auto objects=level->m_objects;
+    if(!objects)return false;
+    for(unsigned i=0;i<objects->count();++i){
+        auto object=static_cast<GameObject*>(objects->objectAtIndex(i));
+        if(!object)continue;
+        auto alpha=object->m_objectID==alphaID?geode::cast::typeinfo_cast<EffectGameObject*>(object):nullptr;
+        if((object->belongsToGroup(group) && !signature(object)) ||
+           (alpha && alpha->m_targetGroupID==group && (!startAlpha(alpha) || alphaLayers[group]<0))){
+            status=fmt::format("Group {} has other objects or Alpha triggers. Use a dedicated group.",group);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Session::chooseAlphaLayer() {
+    if(!alphaGroupAvailable())return false;
+    hazardLayer=alphaLayers[group]>0?alphaLayers[group]:freeHazardLayer();
+    auto const& lockedLayers=level->m_lockedLayers;
+    if(!hazardLayer || (size_t(hazardLayer)<lockedLayers.size() && lockedLayers[hazardLayer])){
+        status="No usable, unlocked spike layer. Nothing placed.";
+        return false;
+    }
+    return true;
+}
+
+GameObject* Session::createStartAlpha() {
+    auto object=level->createObject(alphaID,CCPoint{alphaStartX,105.f},true);
+    if(object){
+        object->m_editorLayer=hazardLayer;
+        object->m_editorLayer2=0;
+        if(auto trigger=geode::cast::typeinfo_cast<EffectGameObject*>(object)){
+            trigger->m_targetGroupID=group;
+            trigger->m_opacity=0.f;
+            trigger->m_duration=0.f;
+            if(startAlpha(trigger)==trigger){
+                level->m_triggersChanged=true;
+                return trigger;
+            }
+        }
+        level->removeObject(object,true);
+    }
+    status="Could not place the start Alpha trigger. Batch removed.";
+    return nullptr;
+}
+
+unsigned Session::batchSpikeCount()const {
+    if(!batch || !batch->m_objects || !batch->m_objects->count())return 0;
+    auto items=batch->m_objects;
+    auto tail=static_cast<GameObject*>(items->lastObject());
+    return items->count()-unsigned(tail->m_objectID==alphaID);
+}
+
 // Collision samples are already in world coordinates. The GD 2.2091
 // string importer adds 90 to saved Y values, so never feed it these points.
 GameObject* Session::spike(Spot point,Box& hitbox,bool probe) {
@@ -60,7 +136,7 @@ GameObject* Session::spike(Spot point,Box& hitbox,bool probe) {
         return reject("GD created a non-hazard for spike 8.");
     o->updateCustomScaleX(.25f);
     o->updateCustomScaleY(.25f);
-    o->m_isHide=true;
+    o->m_isHide=false;
     o->m_hasNoGlow=true;
     o->m_isDontFade=true;
     o->m_isDontEnter=true;
@@ -82,7 +158,7 @@ GameObject* Session::spike(Spot point,Box& hitbox,bool probe) {
             return reject(fmt::format("GD rejected group {}. Choose another group.",group));
         if(o->m_editorLayer!=hazardLayer || o->m_editorLayer2!=0)
             return reject(fmt::format("GD rejected editor layer {}.",hazardLayer));
-        if(!o->m_isHide || o->m_isNoTouch || o->m_isDecoration)
+        if(o->m_isHide || o->m_isNoTouch || o->m_isDecoration)
             return reject("Spike visibility or collision settings changed.");
     }
     return o;
@@ -133,11 +209,8 @@ bool Session::place(std::vector<Spot> const& points) {
     if(!original || points.empty() || points.size()>Plan::maxPoints || group<1 || group>9999){
         status="No usable spike positions.";return false;
     }
-    hazardLayer=freeHazardLayer();
-    if(!hazardLayer){
-        status="No unused, unlocked editor layer available. Nothing placed.";
-        return false;
-    }
+    if(!chooseAlphaLayer())return false;
+    bool needsAlpha=alphaLayers[group]==0;
     if(scanned && stamp()!=recordStamp){status="Level changed. Record again.";return false;}
     auto a=CCArray::create();
     if(!a){status="Cannot allocate the spike batch.";return false;}
@@ -158,6 +231,14 @@ bool Session::place(std::vector<Spot> const& points) {
     if(!a->count()){
         ui->updateButtons();status="No spikes cleared the recorded path.";return false;
     }
+    int spikeCount=int(a->count());
+    if(needsAlpha){
+        auto trigger=createStartAlpha();
+        if(!trigger){
+            removeBatch(a);ui->updateButtons();return false;
+        }
+        a->addObject(trigger); // Keep it after every spike in the paste array.
+    }
     auto undo=UndoObject::createWithArray(a,UndoCommand::Paste);
     if(!undo){
         removeBatch(a);ui->updateButtons();
@@ -176,9 +257,10 @@ bool Session::place(std::vector<Spot> const& points) {
     resume.clear();
     level->addToUndoList(undo,false);
     batch=undo;
+    alphaLayers[group]=hazardLayer;
     level->m_groupsChanged=true;
     ui->updateButtons();ui->updateObjectInfoLabel();
-    placed=int(a->count());builtStamp=stamp();
+    placed=spikeCount;builtStamp=stamp();
     status=fmt::format("{} hazards / Group {} / Layer {}. Undo removes the batch.",placed,group,hazardLayer);
     if(skipped)status=fmt::format("{} hazards / Group {} / Layer {}. Skipped {} unsafe spots.",placed,group,hazardLayer,skipped);
     log::info("{}",status);
@@ -228,14 +310,14 @@ bool Session::tighten() {
     if(!suggestion || !original || !batch || !batch->m_objects || !level->m_undoObjects ||
        !level->m_undoObjects->count() || level->m_undoObjects->lastObject()!=static_cast<UndoObject*>(batch) ||
        level->m_playbackMode!=PlaybackMode::Not || placed>=int(Plan::maxPoints) ||
-       batch->m_objects->count()!=unsigned(placed) || stamp()!=builtStamp)return false;
+       batchSpikeCount()!=unsigned(placed) || stamp()!=builtStamp)return false;
     Box r;
     auto o=spike(*suggestion,r);
     if(!o)return false;
     if(!original->safe(r,fineGap)){
         level->removeObject(o,true);return false;
     }
-    batch->m_objects->addObject(o);
+    batch->m_objects->insertObject(o,unsigned(placed));
     ++placed;++extra;
     level->m_groupsChanged=true;
     // A spike clear of the route is appended last. Every save state stays valid.
@@ -249,19 +331,21 @@ void Session::discardMiss() {
     // Only the last spike appended for this retry belongs to the trial.
     if(!extra || !batch || !batch->m_objects || !level->m_undoObjects ||
        !level->m_undoObjects->count() || level->m_undoObjects->lastObject()!=static_cast<UndoObject*>(batch) ||
-       level->m_playbackMode!=PlaybackMode::Not || batch->m_objects->count()!=unsigned(placed) ||
+       level->m_playbackMode!=PlaybackMode::Not || batchSpikeCount()!=unsigned(placed) ||
        stamp()!=builtStamp)return;
-    auto o=static_cast<GameObject*>(batch->m_objects->lastObject());
+    auto o=static_cast<GameObject*>(batch->m_objects->objectAtIndex(placed-1));
     if(!signature(o))return;
     level->removeObject(o,true);
     resume.rebase(level);
-    batch->m_objects->removeLastObject();
+    batch->m_objects->removeObjectAtIndex(placed-1);
     --placed;--extra;level->m_groupsChanged=true;
     builtStamp=stamp();ui->updateButtons();ui->updateObjectInfoLabel();
 }
 
 bool Session::signature(GameObject* o)const {
-    return generated(o) && o->belongsToGroup(group);
+    if(!generated(o) || !o->belongsToGroup(group))return false;
+    return o->m_isHide || (group>0 && group<int(alphaLayers.size()) &&
+        alphaLayers[group]>0 && o->m_editorLayer==alphaLayers[group] && o->m_editorLayer2==0);
 }
 
 bool Session::locked(GameObject* o)const {

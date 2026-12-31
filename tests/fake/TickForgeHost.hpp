@@ -41,6 +41,8 @@ using CCPoint=Spot;
 enum class PlayerButton { Jump=1, Left=2, Right=3 };
 enum class GJGameEvent {JumpPush,JumpRelease,LeftPush,LeftRelease,RightPush,RightRelease};
 struct GameObject {
+    virtual ~GameObject()=default;
+    bool m_isTrigger=false;
     std::vector<int> keys;
     bool pushButton(PlayerButton k){keys.push_back(int(k));return true;}
     bool releaseButton(PlayerButton k){keys.push_back(-int(k));return true;}
@@ -65,6 +67,14 @@ struct GameObject {
     Spot getRealPosition(){return pos;}
     bool belongsToGroup(int n){return n==group;}
 };
+struct EffectGameObject : GameObject {
+    int m_targetGroupID=0;
+    float m_opacity=1.f,m_duration=.5f;
+    bool m_isSpawnTriggered=false,m_isTouchTriggered=false,m_isMultiTriggered=false;
+};
+namespace geode::cast {
+template<class T> T typeinfo_cast(GameObject* o){return dynamic_cast<T>(o);}
+}
 using PlayerObject=GameObject;
 inline Box rect(GameObject* o){
     if(o->m_objectType==GameObjectType::Solid || o->m_objectType==GameObjectType::Slope)
@@ -77,6 +87,7 @@ struct CCArray {
     std::vector<void*> items;
     static CCArray* create(){static std::vector<std::unique_ptr<CCArray>> arrays;return arrays.emplace_back(std::make_unique<CCArray>()).get();}
     void addObject(void* p){items.push_back(p);}
+    void insertObject(void* p,unsigned i){items.insert(items.begin()+i,p);}
     void* objectAtIndex(int i){return items.at(i);}
     void removeObjectAtIndex(unsigned i){items.erase(items.begin()+i);}
     void removeLastObject(){items.pop_back();}
@@ -127,14 +138,22 @@ struct Editor {
     CCArray objects,*m_objects=&objects;
     void setVisible(bool){} void deselectAll(){}
     CCArray history,*m_undoObjects=&history;
-    bool m_groupsChanged=false,shift=false;
+    bool m_groupsChanged=false,m_triggersChanged=false,shift=false,rejectAlpha=false;
     PlaybackMode m_playbackMode=PlaybackMode::Not;
     int reject=-1,wide=-1;
     int live=0;
     GameObject* createObject(int id,Spot p,bool noUndo){
-        assert(id==8 && noUndo);
-        if(int(store.size())==failAtObject)return nullptr;
-        auto o=store.emplace_back(std::make_unique<GameObject>()).get();
+        assert((id==8 || id==1007) && noUndo);
+        if(int(store.size())==failAtObject || (id==1007 && rejectAlpha))return nullptr;
+        std::unique_ptr<GameObject> created;
+        if(id==1007){
+            created=std::make_unique<EffectGameObject>();
+            created->m_isTrigger=true;
+            created->m_objectType=GameObjectType::Other;
+            created->m_groupCount=0;
+        }else created=std::make_unique<GameObject>();
+        auto o=store.emplace_back(std::move(created)).get();
+        o->m_objectID=id;
         o->m_uniqueID=int(store.size());o->m_editorLayer=std::max(0,int(m_currentLayer));
         o->m_editorLayer2=0;
         o->pos=p;

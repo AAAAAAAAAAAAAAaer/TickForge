@@ -43,7 +43,7 @@ void fineWave(int rate,int presses,bool identical=false){
         height=0;held=false;
         std::vector<Box> hazards;
         std::vector<GameObject*> visible;
-        for(auto& o:s.ed.store)if(o->present)visible.push_back(o.get());
+        for(auto& o:s.ed.store)if(o->present && o->m_objectID==8)visible.push_back(o.get());
         int count=int(visible.size());
         if(s.reduce.existing)s.maskCandidates(visible,count,0);
         for(int j=0;j<count;++j)hazards.push_back(rect(visible[j]));
@@ -60,7 +60,7 @@ void fineWave(int rate,int presses,bool identical=false){
         }
         s.checksMade=n;s.nativeLists=true;s.afterReplay();
     }
-    assert(s.hasBaseline && s.ed.history.count()==1 && s.ed.live==s.placed && int(s.batch->m_objects->count())==s.placed);
+    assert(s.hasBaseline && s.ed.history.count()==1 && s.ed.live==s.placed+1 && int(s.batchSpikeCount())==s.placed);
     int tight=0;
     for(auto c:s.checks)if(c.locked() && c.skipped==Result::blocked)++tight;
     std::cout<<"Wave model "<<rate<<" TPS, "<<s.status<<" / "<<calls<<" trials"<<std::endl;
@@ -70,7 +70,7 @@ void fineWave(int rate,int presses,bool identical=false){
     if(identical)assert(!tight && !s.extra);
     else assert(tight==presses && s.extra>0 && s.verifying);
     Guard checked;assert(checked.protect(s.tape));
-    for(auto& o:s.ed.store)if(o->present){
+    for(auto& o:s.ed.store)if(o->present && o->m_objectID==8){
         assert(checked.safe(rect(o.get()),fineGap));
         assert(o->m_editorLayer==s.hazardLayer && s.hazardLayer>0 && !o->m_editorLayer2);
     }

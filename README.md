@@ -2,13 +2,13 @@
   <img src="assets/tickforge.png" alt="TickForge logo" width="144" height="144">
 </p>
 
-# TickForge 2.0.0-beta.6
+# TickForge 2.0.0-beta.7
 
 By flawed · Geometry Dash 2.2091 · Geode 6.1.0 · Android ARM · Windows x64 · macOS
 
 ### Test the preview
 
-Quit Geometry Dash, back up your current TickForge packages outside the mods folder, and install `tickforge.tickforge.geode`. The same file covers Windows, Android and macOS. Restart and check for version 2.0.0-beta.6 by flawed. Use a duplicate level with a dedicated, unused group. Start with a short recording on 32-bit devices.
+Quit Geometry Dash, back up your current TickForge packages outside the mods folder, and install `tickforge.tickforge.geode`. The same file covers Windows, Android and macOS. Restart and check for version 2.0.0-beta.7 by flawed. Use a duplicate level with a dedicated, unused group. Start with a short recording on 32-bit devices.
 
 1. Record or import a route. Pick the correct starting position and match the recording physics.
 2. Set **Spike margin** (0 to 30 editor units from the route) and **Spacing %** (10 to 300 percent of the player size between neighboring spikes). Above 95 the player may fit through the gaps.
@@ -39,7 +39,7 @@ See [the controls guide](about.md) for recording, import and verification.
 
 ## Placement and replay
 
-The single Buff action measures a hidden quarter-scale spike, builds an index of both players’ pre- and post-collision rectangles and places the corridor before timing checks start. Stopping or failing a replay leaves the corridor available for inspection and undo.
+The single Buff action measures a quarter-scale spike, builds an index of both players’ pre- and post-collision rectangles and places the corridor before timing checks start. New spikes keep their Hide flag off. TickForge adds a zero-duration Alpha trigger near the beginning, targeting only the dedicated spike group at 0% opacity. The spikes stay lethal and can be edited normally. The first paste includes the trigger in the same Undo action. A rebuild can reuse it. Corridors from earlier builds still work with their original Hide setting. Stopping or failing a replay leaves the corridor available for inspection and undo.
 
 Placement uses the full recorded trajectory independently of the event list. Horizontal gaps use player width, vertical gaps use height, and diagonal gaps use the distance between the closest spike edges scaled by each player dimension. The default spacing threshold is 89%. Interpolation limits spacing overshoot between physics samples. The mod samples exposed edges at bends and size transitions, keeps teleports separate from ordinary movement and checks the final editor hitboxes against the route. The target is approximate. Safety checks can leave larger openings at crossings, teleports and turns. The ends are open. Stationary frames do not create duplicate spikes.
 

@@ -22,7 +22,9 @@ int main(){
         assert(s.build() && s.placed>150);
         float nearest=1000.f;
         for(auto node:s.batch->m_objects->items){
-            auto b=tf::rect(static_cast<tf::GameObject*>(node));
+            auto object=static_cast<tf::GameObject*>(node);
+            if(object->m_objectID!=8)continue;
+            auto b=tf::rect(object);
             assert(guard.safe(b,s.clearance()));
             if(b.x()>240 && b.x()<1050 && b.b>205 && b.b<250)
                 nearest=std::min(nearest,b.b-205);
