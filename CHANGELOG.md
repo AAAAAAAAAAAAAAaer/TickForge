@@ -5,6 +5,7 @@
 - Hide newly generated spikes during play with a zero-opacity Alpha trigger at the beginning of the level. The spikes stay editable with Hide turned off.
 - Keep the trigger in the original paste Undo, reuse it on rebuild, and reject groups containing unrelated objects or conflicting Alpha triggers.
 - Continue to recognize older corridors that use the Hide flag.
+- Save opacity separately for Turbo checkpoints. Levels with Alpha and other saved trigger effects replay from the start.
 
 ## 2.0.0-beta.6
 

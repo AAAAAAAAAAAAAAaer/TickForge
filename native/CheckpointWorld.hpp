@@ -74,7 +74,7 @@ struct NativeLayout {
     std::vector<WatchedObject> watched;
     std::vector<unsigned> moving;
     unsigned objectCount=0;
-    bool effects=false,twoPlayer=false;
+    bool effects=false,opacity=false,twoPlayer=false;
     float limitX=std::numeric_limits<float>::infinity();
     int limitID=0;
     bool scan(LevelEditorLayer* l){
@@ -96,7 +96,11 @@ struct NativeLayout {
             if(!o)continue;
             if(o->m_isTrigger || o->m_objectType==T::Modifier){
                 int id=o->m_objectID;
-                if(id==901 || id==1346 || id==1049 || id==1007){
+                if(id==1007){
+                    // Opacity only changes rendering. It needs its own map,
+                    // not transform snapshots for every spike in the group.
+                    opacity=true;
+                }else if(id==901 || id==1346 || id==1049){
                     auto effect=geode::cast::typeinfo_cast<EffectGameObject*>(o);
                     if(!effect)return false;
                     if(effect->m_targetGroupID>0)targets.insert(effect->m_targetGroupID);
@@ -116,6 +120,9 @@ struct NativeLayout {
                 default:break;
             }
         }
+        // The native effect serializer crashes on active Alpha actions in
+        // the editor on macOS. Mixed effects replay from the start instead.
+        if(opacity && effects)return false;
         // A moved touch trigger could be reached before its editor position.
         if(touch && !targets.empty())return false;
         for(unsigned i=0;i<objectCount;++i){
@@ -147,7 +154,7 @@ struct NativeLayout {
         return true;
     }
     size_t estimate()const{
-        return watched.size()+moving.size()*sizeof(Transform)+(effects?32768u:0u);
+        return watched.size()+moving.size()*sizeof(Transform)+(effects?32768u:0u)+(opacity?8192u:0u);
     }
 };
 
@@ -157,6 +164,8 @@ struct WorldFrame {
     std::shared_ptr<std::vector<unsigned char> const> flags;
     std::vector<Transform> pose;
     std::unique_ptr<EffectManagerState> effects;
+    using OpacityMap=decltype(GJEffectManager::m_opacityEffectMap);
+    std::optional<OpacityMap> opacity;
     bool take(LevelEditorLayer* l,NativeLayout const& layout,WorldFrame const* previous){
         if(!layout.compatible(l))return false;
         if(previous && previous->flags && previous->flags->size()==layout.watched.size() &&
@@ -170,6 +179,10 @@ struct WorldFrame {
         }
         pose.reserve(layout.moving.size());
         for(auto i:layout.moving)pose.push_back(Transform::read(layout.watched[i].object));
+        if(layout.opacity){
+            if(!l->m_effectManager || l->m_effectManager->m_opacityEffectMap.size()>128)return false;
+            opacity=l->m_effectManager->m_opacityEffectMap;
+        }
         if(layout.effects){
             if(!l->m_effectManager)return false;
             effects=std::make_unique<EffectManagerState>();
@@ -189,6 +202,7 @@ struct WorldFrame {
             auto copy=*effects;
             l->m_effectManager->loadFromState(copy);
         }
+        if(opacity)l->m_effectManager->m_opacityEffectMap=*opacity;
         for(unsigned j=0;j<flags->size();++j)layout.watched[j].apply((*flags)[j]);
         for(unsigned j=0;j<pose.size();++j){
             auto o=layout.watched[layout.moving[j]].object;

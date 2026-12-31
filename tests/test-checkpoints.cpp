@@ -1,6 +1,7 @@
 
 #include "Resume.hpp"
 #include <map>
+#include <optional>
 #include <cassert>
 #include <memory>
 #include <iostream>
@@ -33,11 +34,13 @@ struct GameOptionsTrigger:EffectGameObject{
     GameOptionsSetting m_unlinkDualGravity{},m_disableP1Controls{},m_disableP2Controls{},m_boostSlide{};
 };
 struct EffectManagerState{int trigger{};};
-struct Manager{
+struct GJEffectManager{
+    std::unordered_map<int,float> m_opacityEffectMap;
     int trigger=0;
     void saveToState(EffectManagerState& state){state.trigger=trigger;}
     void loadFromState(EffectManagerState& state){trigger=state.trigger;state.trigger=-1;}
 };
+using Manager=GJEffectManager;
 struct Array{
     std::vector<GameObject*> v;
     unsigned count(){return v.size();}
@@ -93,6 +96,31 @@ using namespace tf;
 int main(){
     LevelEditorLayer l;PlayerObject p;EnhancedGameObject portal;Array a{{&portal}};
     l.m_player1=&p;l.m_objects=&a;
+    {
+        EffectGameObject alpha;
+        alpha.m_objectID=1007;alpha.m_isTrigger=true;
+        GameObject spike;
+        spike.m_objectType=GameObjectType::Hazard;
+        std::array<short,10> groups{1};spike.m_groups=&groups;spike.m_groupCount=1;
+        Array objects{{&alpha,&spike}};
+        Manager manager;
+        l.m_objects=&objects;l.m_effectManager=&manager;
+        NativeLayout layout;
+        assert(layout.scan(&l) && layout.opacity && !layout.effects && layout.moving.empty());
+        manager.m_opacityEffectMap.emplace(1,0.f);
+        manager.trigger=42;
+        WorldFrame snapshot;
+        assert(snapshot.take(&l,layout,nullptr));
+        manager.m_opacityEffectMap.clear();manager.trigger=99;
+        snapshot.load(&l,layout);
+        assert(manager.m_opacityEffectMap.at(1)==0.f && manager.trigger==99);
+        EffectGameObject move;
+        move.m_objectID=901;move.m_isTrigger=true;
+        objects.v.push_back(&move);
+        assert(!NativeLayout{}.scan(&l));
+        l.m_objects=&a;l.m_effectManager=nullptr;
+    }
+
     Tape tape;for(int i=0;i<500;++i)tape.tick(1.f/240);
     tape.inputs={{10},{415,1,true,false}};
     std::vector<Trial> jobs={{},{1,414,-1},{1,416,1},{}};

@@ -34,7 +34,7 @@ struct NativePoint {
     }
     bool usable(LevelEditorLayer* l,NativeLayout const& layout)const{
         return (!p2 || l->m_player2) && substeps==l->m_clickBetweenSteps && clickOnSteps==l->m_clickOnSteps &&
-               (!world.effects || l->m_effectManager) && world.matches(layout);
+               ((!world.effects && !world.opacity) || l->m_effectManager) && world.matches(layout);
     }
     void load(LevelEditorLayer* l,NativeLayout const& layout)const{
         l->m_gameState=game;
